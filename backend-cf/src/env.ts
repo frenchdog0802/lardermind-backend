@@ -9,6 +9,8 @@ export type Env = {
   JWT_EXPIRES_IN_SECONDS: string;
   /** Web OAuth Client ID — ID token audience (same as VITE_GOOGLE_CLIENT_ID). */
   GOOGLE_CLIENT_ID: string;
+  /** iOS OAuth Client ID (comma list ok) — also accepted as Google ID token audience. */
+  GOOGLE_IOS_CLIENT_ID?: string;
   /** SPA origin for Google redirect callback (no trailing slash). */
   FRONTEND_URL: string;
   /** Cloudflare account id for AI Gateway URLs. */
@@ -22,8 +24,10 @@ export type Env = {
   CF_AIG_TOKEN?: string;
   /** DeepSeek API key (Bearer to AI Gateway deepseek provider). */
   DEEPSEEK_API_KEY?: string;
-  /** DeepSeek model id. */
+  /** DeepSeek chat model id (non-thinking). */
   LLM_MODEL?: string;
+  /** DeepSeek planner model id for meal-plan turns (thinking enabled). */
+  LLM_PLANNER_MODEL?: string;
   /** Max agent tool rounds per turn (default 8). */
   CHAT_RECURSION_LIMIT?: string;
   /** OpenAI API key for pantry vision. */
@@ -38,6 +42,10 @@ export type Env = {
   STRIPE_PRICE_MONTHLY?: string;
   /** Stripe Price ID for Pro yearly. */
   STRIPE_PRICE_YEARLY?: string;
+  /** iOS bundle id accepted in Apple signed transactions (default com.lardermind.app). */
+  APPLE_BUNDLE_ID?: string;
+  /** Comma list of accepted App Store environments (default "Production,Sandbox"). */
+  APPLE_ALLOWED_ENVIRONMENTS?: string;
   /** Resend API key (secret). Mail no-ops (logged) when unset. */
   RESEND_API_KEY?: string;
   /** Verified sender, e.g. `LarderMind <no-reply@lardermind.com>`. Mail no-ops when unset. */

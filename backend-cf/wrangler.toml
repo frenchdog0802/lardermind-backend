@@ -26,7 +26,8 @@ bucket_name = "lardermind-media"
 CORS_ALLOWED_ORIGINS = "http://localhost:5173,http://127.0.0.1:5173,https://lardermind.com,https://lardermind-web.pages.dev"
 CF_ACCOUNT_ID = "07f4b1329f917e76a16c08d7cd00789d"
 AI_GATEWAY_ID = "default"
-LLM_MODEL = "deepseek-chat"
+LLM_MODEL = "deepseek-flash"
+LLM_PLANNER_MODEL = "deepseek-v4-pro"
 OPENAI_VISION_MODEL = "gpt-4o"
 OPENAI_VISION_TIMEOUT_MS = "60000"
 JWT_EXPIRES_IN_SECONDS = "2592000"
@@ -57,7 +58,8 @@ bucket_name = "lardermind-media-staging"
 CORS_ALLOWED_ORIGINS = "http://localhost:5173,http://127.0.0.1:5173,https://dev.lardermind-web.pages.dev"
 CF_ACCOUNT_ID = "07f4b1329f917e76a16c08d7cd00789d"
 AI_GATEWAY_ID = "default"
-LLM_MODEL = "deepseek-chat"
+LLM_MODEL = "deepseek-flash"
+LLM_PLANNER_MODEL = "deepseek-v4-pro"
 OPENAI_VISION_MODEL = "gpt-4o"
 OPENAI_VISION_TIMEOUT_MS = "60000"
 JWT_EXPIRES_IN_SECONDS = "2592000"
@@ -75,6 +77,9 @@ GOOGLE_CLIENT_ID = "603047692060-llk1cjf1b0f5bpdb9it5cvogk2b8haio.apps.googleuse
 # Vars (also via wrangler.toml [vars] or .dev.vars):
 #   STRIPE_PRICE_MONTHLY — price_…
 #   STRIPE_PRICE_YEARLY — price_…
+#   GOOGLE_IOS_CLIENT_ID — iOS OAuth client id (<n>-<hash>.apps.googleusercontent.com); extra Google ID token
+#     audience for the iOS app. Set per env: [vars] / [env.staging.vars] or `wrangler secret put GOOGLE_IOS_CLIENT_ID`.
+#   APPLE_BUNDLE_ID — defaults to com.lardermind.app (also the Sign in with Apple token audience)
 #   MAIL_FROM — e.g. "LarderMind <no-reply@lardermind.com>" (domain verified in Resend)
 #
 # Staging secrets (one-time; do not reuse production JWT_SECRET):
