@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { completeChat, type LlmMessage } from './llm-chat';
+import { completeChat, resolveChatProvider, type LlmMessage } from './llm-chat';
 import type { Env } from '../env';
 
 const env = {
@@ -93,5 +93,51 @@ describe('completeChat profiles', () => {
     expect((await completeChat({ env, profile: 'planner', messages: [] })).content).toBe('ok');
     stubFetch(new Response('x', { status: 500 }));
     await expect(completeChat({ env, messages: [] })).rejects.toThrow(/500/);
+  });
+});
+
+describe('openai provider', () => {
+  const oenv = {
+    ...env,
+    LLM_PROVIDER: 'openai',
+    OPENAI_API_KEY: 'ok-key',
+    LLM_MODEL: 'gpt-4.1-mini',
+    LLM_PLANNER_MODEL: 'gpt-4.1-mini',
+  } as Env;
+
+  it('selects provider with default deepseek and missing-key fallback', () => {
+    expect(resolveChatProvider(env).provider).toBe('deepseek');
+    expect(resolveChatProvider(oenv)).toEqual({ provider: 'openai', apiKey: 'ok-key' });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(resolveChatProvider({ ...oenv, OPENAI_API_KEY: '' } as Env).provider).toBe('deepseek');
+    expect(warn).toHaveBeenCalled();
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('sk');
+    warn.mockRestore();
+    expect(resolveChatProvider({ ...oenv, OPENAI_API_KEY: '', DEEPSEEK_API_KEY: '' } as Env).apiKey).toBe('');
+  });
+
+  it('sends standard params to the openai gateway route without thinking fields', async () => {
+    const fn = stubFetch(ok({ content: 'hi' }));
+    const tools = [{ type: 'function' as const, function: { name: 't', description: 'd', parameters: {} } }];
+    await completeChat({
+      env: oenv,
+      profile: 'planner',
+      tools,
+      messages: [{ role: 'assistant', content: 'a', reasoning_content: 'why' }],
+    });
+    expect(fn.mock.calls[0][0]).toContain('/openai/chat/completions');
+    expect(fn.mock.calls[0][1].headers.Authorization).toBe('Bearer ok-key');
+    const body = bodyOf(fn, 0);
+    expect(body.model).toBe('gpt-4.1-mini');
+    expect(body.thinking).toBeUndefined();
+    expect(body.reasoning_effort).toBeUndefined();
+    expect(body.messages[0].reasoning_content).toBeUndefined();
+    expect(body.tool_choice).toBe('auto');
+  });
+
+  it('throws not configured without any key', async () => {
+    await expect(
+      completeChat({ env: { ...oenv, OPENAI_API_KEY: '', DEEPSEEK_API_KEY: '' } as Env, messages: [] }),
+    ).rejects.toThrow(/not configured/);
   });
 });

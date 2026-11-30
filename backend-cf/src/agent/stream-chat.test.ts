@@ -14,10 +14,11 @@ describe('Workers AI chat deprecation guard', () => {
       /AI_MODEL\s*=\s*"@cf\/meta\/llama-3\.1-8b-instruct/,
     );
     expect(wranglerToml).not.toMatch(/deepseek-chat/);
-    expect(wranglerToml.match(/LLM_MODEL\s*=\s*"deepseek-flash"/g)).toHaveLength(2);
+    expect(wranglerToml.match(/LLM_MODEL\s*=\s*"gpt-4.1-mini"/g)).toHaveLength(2);
     expect(
-      wranglerToml.match(/LLM_PLANNER_MODEL\s*=\s*"deepseek-v4-pro"/g),
+      wranglerToml.match(/LLM_PLANNER_MODEL\s*=\s*"gpt-4.1-mini"/g),
     ).toHaveLength(2);
+    expect(wranglerToml.match(/LLM_PROVIDER\s*=\s*"openai"/g)).toHaveLength(2);
     expect(wranglerToml.match(/OPENAI_VISION_MODEL\s*=\s*"gpt-4o"/g)).toHaveLength(2);
     expect(wranglerToml).toMatch(/CF_ACCOUNT_ID\s*=/);
     expect(wranglerToml).toMatch(/AI_GATEWAY_ID\s*=\s*"default"/);
