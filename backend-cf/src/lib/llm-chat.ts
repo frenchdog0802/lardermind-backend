@@ -95,6 +95,31 @@ function stripReasoning(messages: LlmMessage[]): LlmMessage[] {
   });
 }
 
+export type ChatProvider = 'openai' | 'deepseek';
+
+/**
+ * Pick the chat provider from `LLM_PROVIDER` (default deepseek). If openai is
+ * requested but OPENAI_API_KEY is missing while DEEPSEEK_API_KEY exists, fall back
+ * to deepseek (warning logged, never key values).
+ */
+export function resolveChatProvider(
+  env: Env,
+): { provider: ChatProvider; apiKey: string } {
+  const requested: ChatProvider =
+    (env.LLM_PROVIDER || '').trim().toLowerCase() === 'openai' ? 'openai' : 'deepseek';
+  const openaiKey = (env.OPENAI_API_KEY || '').trim();
+  const deepseekKey = (env.DEEPSEEK_API_KEY || '').trim();
+  if (requested === 'openai') {
+    if (openaiKey) return { provider: 'openai', apiKey: openaiKey };
+    if (deepseekKey) {
+      console.warn('llm: LLM_PROVIDER=openai but OPENAI_API_KEY missing; falling back to deepseek');
+      return { provider: 'deepseek', apiKey: deepseekKey };
+    }
+    return { provider: 'openai', apiKey: '' };
+  }
+  return { provider: 'deepseek', apiKey: deepseekKey };
+}
+
 export async function completeChat(input: {
   env: Env;
   messages: LlmMessage[];
@@ -107,22 +132,24 @@ export async function completeChat(input: {
   profile?: LlmProfile;
 }): Promise<ChatCompletionResult> {
   const gateway = resolveAiGatewayConfig(input.env);
-  const apiKey = (input.env.DEEPSEEK_API_KEY || '').trim();
+  const { provider, apiKey } = resolveChatProvider(input.env);
   if (!isAiGatewayAuthenticated(input.env) || !apiKey || !gateway) {
     throw new Error('Chat is not configured');
   }
 
-  const url = aiGatewayChatCompletionsUrl(gateway, 'deepseek');
+  const url = aiGatewayChatCompletionsUrl(gateway, provider);
   const send = (profile: LlmProfile, messages: LlmMessage[]) => {
     const planner = profile === 'planner';
     const body: Record<string, unknown> = {
       model: planner ? resolvePlannerModel(input.env) : resolveLlmModel(input.env),
       messages,
       stream: false,
-      // DeepSeek enables thinking by default, so chat must opt out explicitly.
-      thinking: { type: planner ? 'enabled' : 'disabled' },
     };
-    if (planner) body.reasoning_effort = 'high';
+    if (provider === 'deepseek') {
+      // DeepSeek enables thinking by default, so chat must opt out explicitly.
+      body.thinking = { type: planner ? 'enabled' : 'disabled' };
+      if (planner) body.reasoning_effort = 'high';
+    }
     if (input.maxTokens != null && Number.isFinite(input.maxTokens) && input.maxTokens > 0) {
       body.max_tokens = Math.floor(input.maxTokens);
     }
@@ -139,7 +166,18 @@ export async function completeChat(input: {
 
   const profile = input.profile ?? 'chat';
   let response: Response;
-  if (profile === 'planner') {
+  if (provider === 'openai') {
+    // OpenAI rejects unknown message fields (reasoning_content) and has no thinking mode.
+    const msgs = stripReasoning(input.messages);
+    try {
+      response = await send(profile, msgs);
+    } catch {
+      response = new Response(null, { status: 599 });
+    }
+    if (!response.ok && profile === 'planner') {
+      response = await send('chat', msgs);
+    }
+  } else if (profile === 'planner') {
     // Planner trouble (e.g. 400 for history lacking reasoning_content, outage)
     // must not break the chat: retry once on the chat model.
     try {
@@ -170,7 +208,7 @@ export async function completeChat(input: {
     role: 'assistant',
     content: content || null,
   };
-  if (profile === 'planner' && typeof message.reasoning_content === 'string' && message.reasoning_content) {
+  if (provider === 'deepseek' && profile === 'planner' && typeof message.reasoning_content === 'string' && message.reasoning_content) {
     rawAssistantMessage.reasoning_content = message.reasoning_content;
   }
   if (toolCalls.length) {
