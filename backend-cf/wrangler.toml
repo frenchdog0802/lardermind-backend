@@ -26,8 +26,9 @@ bucket_name = "lardermind-media"
 CORS_ALLOWED_ORIGINS = "http://localhost:5173,http://127.0.0.1:5173,https://lardermind.com,https://lardermind-web.pages.dev"
 CF_ACCOUNT_ID = "07f4b1329f917e76a16c08d7cd00789d"
 AI_GATEWAY_ID = "default"
-LLM_MODEL = "deepseek-flash"
-LLM_PLANNER_MODEL = "deepseek-v4-pro"
+LLM_PROVIDER = "openai"
+LLM_MODEL = "gpt-4.1-mini"
+LLM_PLANNER_MODEL = "gpt-4.1-mini"
 OPENAI_VISION_MODEL = "gpt-4o"
 OPENAI_VISION_TIMEOUT_MS = "60000"
 JWT_EXPIRES_IN_SECONDS = "2592000"
@@ -58,8 +59,9 @@ bucket_name = "lardermind-media-staging"
 CORS_ALLOWED_ORIGINS = "http://localhost:5173,http://127.0.0.1:5173,https://dev.lardermind-web.pages.dev"
 CF_ACCOUNT_ID = "07f4b1329f917e76a16c08d7cd00789d"
 AI_GATEWAY_ID = "default"
-LLM_MODEL = "deepseek-flash"
-LLM_PLANNER_MODEL = "deepseek-v4-pro"
+LLM_PROVIDER = "openai"
+LLM_MODEL = "gpt-4.1-mini"
+LLM_PLANNER_MODEL = "gpt-4.1-mini"
 OPENAI_VISION_MODEL = "gpt-4o"
 OPENAI_VISION_TIMEOUT_MS = "60000"
 JWT_EXPIRES_IN_SECONDS = "2592000"
@@ -70,7 +72,7 @@ GOOGLE_CLIENT_ID = "603047692060-llk1cjf1b0f5bpdb9it5cvogk2b8haio.apps.googleuse
 #   JWT_SECRET — min 32 chars
 #   CF_AIG_TOKEN — Authenticated Gateway (cf-aig-authorization)
 #   DEEPSEEK_API_KEY — chat via AI Gateway
-#   OPENAI_API_KEY — pantry vision via AI Gateway
+#   OPENAI_API_KEY — chat (LLM_PROVIDER=openai) + pantry vision via AI Gateway
 #   STRIPE_SECRET_KEY — sk_test_… / sk_live_…
 #   STRIPE_WEBHOOK_SECRET — whsec_…
 #   RESEND_API_KEY — re_… (password reset email; mail logs + no-ops when unset)

@@ -24,7 +24,9 @@ export type Env = {
   CF_AIG_TOKEN?: string;
   /** DeepSeek API key (Bearer to AI Gateway deepseek provider). */
   DEEPSEEK_API_KEY?: string;
-  /** DeepSeek chat model id (non-thinking). */
+  /** Chat provider: "openai" | "deepseek" (default deepseek). */
+  LLM_PROVIDER?: string;
+  /** Chat model id (non-thinking). */
   LLM_MODEL?: string;
   /** DeepSeek planner model id for meal-plan turns (thinking enabled). */
   LLM_PLANNER_MODEL?: string;
