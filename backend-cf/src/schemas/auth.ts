@@ -51,6 +51,19 @@ export const passwordResetConfirmBodySchema = z.object({
   password: signupBodySchema.shape.password,
 });
 
+export const USER_NAME_MAX_CHARS = 60;
+
+export const updateUserBodySchema = z.object({
+  // Count characters (code points), not UTF-16 units, so CJK / emoji names are not over-counted.
+  name: z
+    .string()
+    .trim()
+    .min(1)
+    .refine((v) => [...v].length <= USER_NAME_MAX_CHARS, {
+      message: `Must be at most ${USER_NAME_MAX_CHARS} characters`,
+    }),
+});
+
 export type SignupBody = z.infer<typeof signupBodySchema>;
 export type SigninBody = z.infer<typeof signinBodySchema>;
 export type AppleLoginBody = z.infer<typeof appleLoginBodySchema>;

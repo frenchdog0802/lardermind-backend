@@ -1,4 +1,4 @@
-import { signupBodySchema, signinBodySchema, googleLoginBodySchema, appleLoginBodySchema } from '../schemas/auth';
+import { signupBodySchema, signinBodySchema, googleLoginBodySchema, appleLoginBodySchema, updateUserBodySchema } from '../schemas/auth';
 import { chatResumeBodySchema } from '../schemas/chat';
 import { shoppingWriteBodySchema } from '../schemas/shopping-list';
 import { zodToOpenApiSchema } from './zod-json';
@@ -77,6 +77,19 @@ export function buildOpenApiDocument() {
           responses: {
             '200': { description: 'Account deleted', content: { 'application/json': { schema: okSchema } } },
             '401': { description: 'Missing, invalid or already-deleted account', content: { 'application/json': { schema: errorSchema } } },
+          },
+        },
+      },
+      '/api/user': {
+        patch: {
+          operationId: 'updateUser',
+          description:
+            "Updates the authenticated user's display name (users.name only). Response: { success, data: { id, email, first_name, last_name, name } }.",
+          requestBody: jsonBody('UpdateUserBody'),
+          responses: {
+            '200': { description: 'Updated user', content: { 'application/json': { schema: okSchema } } },
+            '400': { description: 'Validation error', content: { 'application/json': { schema: errorSchema } } },
+            '401': { description: 'Missing or invalid token', content: { 'application/json': { schema: errorSchema } } },
           },
         },
       },
@@ -190,6 +203,7 @@ export function buildOpenApiDocument() {
         SigninBody: zodToOpenApiSchema(signinBodySchema),
         GoogleLoginBody: zodToOpenApiSchema(googleLoginBodySchema),
         AppleLoginBody: zodToOpenApiSchema(appleLoginBodySchema),
+        UpdateUserBody: zodToOpenApiSchema(updateUserBodySchema),
         ChatResumeBody: zodToOpenApiSchema(chatResumeBodySchema),
         ShoppingWriteBody: zodToOpenApiSchema(shoppingWriteBodySchema),
       },

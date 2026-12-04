@@ -44,6 +44,20 @@ export function toAuthUserDto(user: UserRow): AuthUserDto {
   };
 }
 
+/** Update only this user's display name (+ updated_at). Returns the fresh row, or null if unknown/deleted. */
+export async function updateUserName(
+  db: D1Database,
+  userId: string,
+  name: string,
+  now = nowUnixSeconds(),
+): Promise<UserRow | null> {
+  await db
+    .prepare('UPDATE users SET name = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL')
+    .bind(name, now, userId)
+    .run();
+  return findUserById(db, userId);
+}
+
 export async function findUserByEmail(
   db: D1Database,
   email: string,

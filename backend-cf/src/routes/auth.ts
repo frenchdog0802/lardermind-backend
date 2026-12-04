@@ -8,6 +8,7 @@ import {
   googleLoginBodySchema,
   appleLoginBodySchema,
   claimGuestBodySchema,
+  updateUserBodySchema,
 } from '../schemas/auth';
 import {
   AUTH_LIMITS,
@@ -30,6 +31,7 @@ import {
   signInUser,
   softDeleteUser,
   toAuthUserDto,
+  updateUserName,
   upsertAppleUser,
   upsertGoogleUser,
 } from '../db/users';
@@ -311,6 +313,14 @@ authRoutes.delete('/api/auth/account', requireAuth, async (c) => {
     return c.json(fail('Invalid token', ErrorCodes.UNAUTHORIZED), 401);
   }
   return c.json({ success: true, message: 'Account deleted', data: null });
+});
+
+authRoutes.patch('/api/user', requireAuth, async (c) => {
+  const parsed = await parseJsonBody(c, updateUserBodySchema);
+  if (!parsed.ok) return c.json(fail(parsed.message, parsed.code), 400);
+  const updated = await updateUserName(c.env.DB, c.get('userId'), parsed.data.name);
+  if (!updated) return c.json(fail('Invalid token', ErrorCodes.UNAUTHORIZED), 401);
+  return c.json(ok(toAuthUserDto(updated)));
 });
 
 authRoutes.post('/api/auth/purge-expired-guests', async (c) => {
