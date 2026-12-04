@@ -7,6 +7,7 @@ import {
   resolveLlmModel,
   resolvePlannerModel,
 } from './ai-gateway';
+import { CHAT_REPLY_FAILED_MESSAGE } from './safe-error';
 
 export type LlmMessage = {
   role: 'system' | 'user' | 'assistant' | 'tool';
@@ -50,6 +51,8 @@ export type ChatCompletionResult = {
   toolCalls: ParsedToolCall[];
   rawAssistantMessage: LlmMessage;
 };
+
+const DEFAULT_CHAT_MAX_TOKENS = 8192;
 
 function parseArgs(raw: string): Record<string, unknown> {
   if (!raw?.trim()) return {};
@@ -120,6 +123,56 @@ export function resolveChatProvider(
   return { provider: 'deepseek', apiKey: deepseekKey };
 }
 
+type CompletionJson = {
+  choices?: Array<{ message?: Record<string, unknown>; finish_reason?: string }>;
+};
+
+/** True when output hit the token limit mid tool-call (arguments cut off). */
+export function hasTruncatedToolCall(json: CompletionJson): boolean {
+  const choice = json.choices?.[0];
+  if (choice?.finish_reason !== 'length') return false;
+  const calls = choice.message?.tool_calls;
+  if (!Array.isArray(calls)) return false;
+  return calls.some((tc) => {
+    const raw = (tc as { function?: { arguments?: string } })?.function?.arguments;
+    if (typeof raw !== 'string' || !raw.trim()) return false;
+    try {
+      JSON.parse(raw);
+      return false;
+    } catch {
+      return true;
+    }
+  });
+}
+
+/**
+ * Read the provider body as text and parse it defensively. A truncated or
+ * malformed body (provider/gateway hiccup) is retried once instead of leaking
+ * a raw `JSON.parse` error ("Unterminated string in JSON ...") to the user.
+ */
+async function readCompletionJson(
+  response: Response,
+  retry: () => Promise<Response>,
+): Promise<CompletionJson> {
+  const tryParse = async (res: Response): Promise<CompletionJson | null> => {
+    try {
+      const parsed = JSON.parse(await res.text()) as unknown;
+      if (!parsed || typeof parsed !== 'object') return null;
+      return hasTruncatedToolCall(parsed as CompletionJson) ? null : (parsed as CompletionJson);
+    } catch {
+      return null;
+    }
+  };
+  const first = await tryParse(response);
+  if (first) return first;
+  const second = await retry().then(
+    (res) => (res.ok ? tryParse(res) : null),
+    () => null,
+  );
+  if (second) return second;
+  throw new Error(CHAT_REPLY_FAILED_MESSAGE);
+}
+
 export async function completeChat(input: {
   env: Env;
   messages: LlmMessage[];
@@ -152,6 +205,11 @@ export async function completeChat(input: {
     }
     if (input.maxTokens != null && Number.isFinite(input.maxTokens) && input.maxTokens > 0) {
       body.max_tokens = Math.floor(input.maxTokens);
+    } else if (!planner || provider === 'openai') {
+      // (OpenAI has no thinking mode, so planner gets the same budget.)
+      // Provider default can cut long tool-call arguments (e.g. a 5-day plan
+      // plus ingredients) mid-JSON; request the model's full output budget.
+      body.max_tokens = DEFAULT_CHAT_MAX_TOKENS;
     }
     if (input.tools?.length) {
       body.tools = input.tools;
@@ -196,9 +254,9 @@ export async function completeChat(input: {
     throw new Error(`Chat provider request failed (${response.status})`);
   }
 
-  const json = (await response.json()) as {
-    choices?: Array<{ message?: Record<string, unknown> }>;
-  };
+  const json = await readCompletionJson(response, () =>
+    send(profile === 'planner' ? 'chat' : profile, stripReasoning(input.messages)),
+  );
   const message = json.choices?.[0]?.message ?? {};
   const content =
     typeof message.content === 'string' ? message.content : '';

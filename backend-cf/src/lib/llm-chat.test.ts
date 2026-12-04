@@ -140,4 +140,62 @@ describe('openai provider', () => {
       completeChat({ env: { ...oenv, OPENAI_API_KEY: '', DEEPSEEK_API_KEY: '' } as Env, messages: [] }),
     ).rejects.toThrow(/not configured/);
   });
+
+  it('retries a truncated body once on openai and requests max_tokens', async () => {
+    const fn = stubFetch(new Response('{"choices":[{"mess', { status: 200 }), ok({ content: 'recovered' }));
+    const r = await completeChat({ env: oenv, messages: [{ role: 'user', content: 'x' }] });
+    expect(r.content).toBe('recovered');
+    expect(fn).toHaveBeenCalledTimes(2);
+    expect(fn.mock.calls[1][0]).toContain('/openai/chat/completions');
+    expect(bodyOf(fn, 1).max_tokens).toBe(8192);
+  });
+});
+
+describe('completeChat malformed provider output', () => {
+  const msgs: LlmMessage[] = [{ role: 'user', content: 'x' }];
+
+  it('retries once when the provider body is truncated JSON', async () => {
+    const fn = stubFetch(
+      new Response('{"choices":\n[{"message":{"content":"unterminat', { status: 200 }),
+      ok({ content: 'recovered' }),
+    );
+    const r = await completeChat({ env, messages: msgs });
+    expect(r.content).toBe('recovered');
+    expect(fn).toHaveBeenCalledTimes(2);
+  });
+
+  it('retries when a tool call was cut off by the token limit', async () => {
+    const truncated = new Response(
+      JSON.stringify({
+        choices: [
+          {
+            finish_reason: 'length',
+            message: {
+              tool_calls: [
+                { id: 'c1', type: 'function', function: { name: 'planMeals', arguments: '{"meals":[{"meal_na' } },
+              ],
+            },
+          },
+        ],
+      }),
+      { status: 200 },
+    );
+    const fn = stubFetch(truncated, ok({ content: 'ok' }));
+    const r = await completeChat({ env, messages: msgs });
+    expect(r.content).toBe('ok');
+    expect(fn).toHaveBeenCalledTimes(2);
+  });
+
+  it('throws a friendly (non-parser) error when the retry is also malformed', async () => {
+    stubFetch(new Response('{"a', { status: 200 }), new Response('{"a', { status: 200 }));
+    await expect(completeChat({ env, messages: msgs })).rejects.toThrow(
+      /trouble generating that reply/,
+    );
+  });
+
+  it('requests an explicit max_tokens budget for chat', async () => {
+    const fn = stubFetch(ok({ content: 'hi' }));
+    await completeChat({ env, messages: msgs });
+    expect(bodyOf(fn, 0).max_tokens).toBe(8192);
+  });
 });

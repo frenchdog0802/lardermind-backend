@@ -276,3 +276,19 @@ describe('UI glossary', () => {
     expect(p).toContain('Calendar = 「Calendar」');
   });
 });
+
+describe("assume-don't-interrogate rule", () => {
+  it('tells the model to act on defaults and ask at most one question', () => {
+    const text = prompt();
+    expect(text).toMatch(/Assume, don't interrogate/);
+    expect(text).toMatch(/household size in getPreferences \(default 1 person\)/);
+    expect(text).toMatch(/at most ONE short question/);
+  });
+
+  it('references only tools that exist for adding ingredients', () => {
+    const names = COOKING_TOOLS.map((t) => t.function.name);
+    for (const tool of ['addItemsToShoppingList', 'addMealPlanShortagesToShoppingList', 'planMeals', 'createRecipe', 'getPreferences']) {
+      expect(names).toContain(tool);
+    }
+  });
+});
