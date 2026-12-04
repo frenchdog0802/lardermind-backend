@@ -1,5 +1,10 @@
 import type { Env } from '../env';
 import {
+  CHAT_REPLY_FAILED_CODE,
+  isInternalParseError,
+  userSafeErrorMessage,
+} from '../lib/safe-error';
+import {
   claimPendingInterrupt,
   expiresAtOf,
   finishHitlCheckpoint,
@@ -811,9 +816,12 @@ export async function runAgentTurn(
     await releaseSessionLock(db, input.userId, input.sessionId).catch(
       () => undefined,
     );
-    const message =
-      error instanceof Error ? error.message : 'Chat agent failed';
-    return { kind: 'error', message };
+    const message = userSafeErrorMessage(error, 'Chat agent failed');
+    return {
+      kind: 'error',
+      message,
+      ...(isInternalParseError(error) ? { code: CHAT_REPLY_FAILED_CODE } : {}),
+    };
   }
 }
 
@@ -1295,7 +1303,7 @@ export async function resumeAgentTurn(
     await releaseSessionLock(db, input.userId, input.sessionId).catch(
       () => undefined,
     );
-    const message = error instanceof Error ? error.message : 'Resume failed';
+    const message = userSafeErrorMessage(error, 'Resume failed');
     return { kind: 'error', message, status: 500, code: ErrorCodes.INTERNAL };
   }
 }

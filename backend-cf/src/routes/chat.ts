@@ -241,7 +241,7 @@ chatRoutes.post('/api/chat/send', async (c) => {
     return c.json(fail(turn.message), 403);
   }
   if (turn.kind === 'error') {
-    return c.json(fail(turn.message), 500);
+    return c.json(fail(turn.message, turn.code ?? ErrorCodes.ERROR), 500);
   }
 
   if (turn.kind === 'interrupt') {

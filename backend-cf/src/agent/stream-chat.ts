@@ -1,4 +1,9 @@
 import type { Env } from '../env';
+import {
+  CHAT_REPLY_FAILED_CODE,
+  isInternalParseError,
+  userSafeErrorMessage,
+} from '../lib/safe-error';
 import { formatSseEvent, sseResponse } from '../lib/sse';
 import { runAgentTurn } from './agent-loop';
 import { maybeAutoTitleSession } from './auto-title';
@@ -56,7 +61,10 @@ export function streamCookingChat(env: Env, input: StreamChatInput): Response {
       if (turn.kind === 'busy' || turn.kind === 'error' || turn.kind === 'quota') {
         await writeEvent(
           'error',
-          JSON.stringify({ message: turn.message }),
+          JSON.stringify({
+            message: turn.message,
+            ...(turn.kind === 'error' && turn.code ? { code: turn.code } : {}),
+          }),
         );
         return;
       }
@@ -108,9 +116,14 @@ export function streamCookingChat(env: Env, input: StreamChatInput): Response {
         }),
       );
     } catch (error) {
-      const message =
-        error instanceof Error ? error.message : 'Chat stream failed';
-      await writeEvent('error', JSON.stringify({ message }));
+      const message = userSafeErrorMessage(error, 'Chat stream failed');
+      await writeEvent(
+        'error',
+        JSON.stringify({
+          message,
+          ...(isInternalParseError(error) ? { code: CHAT_REPLY_FAILED_CODE } : {}),
+        }),
+      );
     } finally {
       try {
         await writer.close();
