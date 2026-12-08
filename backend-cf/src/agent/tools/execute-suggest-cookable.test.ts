@@ -796,4 +796,28 @@ describe('suggestMealsFromPantry general-suggestion fallback', () => {
     expect(body.generalSuggestions).toBeUndefined();
     expect(body.hint).toBeUndefined();
   });
+
+  it('vegetarian: keeps 肉桂 / graham recipes, excludes real meat', async () => {
+    const prefs = defaultPrefs('u1');
+    prefs.dietary_restrictions_json = JSON.stringify(['vegetarian']);
+    const body = await run(
+      createSuggestMockDb({
+        pantry: [pantryItem('milk')],
+        preferences: prefs,
+        recipes: [
+          recipe('r1', 'Cinnamon rolls'),
+          recipe('r2', 'Graham pie'),
+          recipe('r3', 'Beef stew'),
+          recipe('r4', 'Chicken rice'),
+        ],
+        ingredients: [
+          ing('i1', 'r1', '肉桂粉'),
+          ing('i2', 'r2', 'graham crackers'),
+          ing('i3', 'r3', '牛肉'),
+          ing('i4', 'r4', 'chicken breast'),
+        ],
+      }),
+    );
+    expect(body.suggestions.map((s) => s.id).sort()).toEqual(['r1', 'r2']);
+  });
 });

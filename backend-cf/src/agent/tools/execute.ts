@@ -499,17 +499,26 @@ export function ingredientInputsFromArgs(
   return out;
 }
 
+const MEAT_EN_RE =
+  /\b(beef|pork|chicken|lamb|mutton|bacon|ham|fish|shrimp|prawns?|steak|sausages?|turkey|duck)\b/i;
+const MEAT_ZH_RE = /牛|豬|猪|雞|鸡|羊|魚|鱼|蝦|虾|肉|排骨/;
+/** Non-meat words containing 肉 (cinnamon, nutmeg). */
+const NON_MEAT_ZH_RE = /肉桂|肉豆蔻|肉豆寇/g;
+
+function isMeatName(n: string): boolean {
+  return MEAT_EN_RE.test(n) || MEAT_ZH_RE.test(n.replace(NON_MEAT_ZH_RE, ''));
+}
+
 /** True when no ingredient hits an allergy/dislike term (or meat, if meat-free diet). */
 function fitsPreferences(
   names: string[],
   avoidTerms: string[],
   meatFree: boolean,
 ): boolean {
-  const meat = /beef|pork|chicken|lamb|bacon|ham|fish|shrimp|牛|豬|猪|雞|鸡|羊|魚|鱼|蝦|虾|肉|排骨/i;
   return names.every((name) => {
     const n = normalizeName(name);
     if (avoidTerms.some((t) => n.includes(t))) return false;
-    return !(meatFree && meat.test(n));
+    return !(meatFree && isMeatName(n));
   });
 }
 

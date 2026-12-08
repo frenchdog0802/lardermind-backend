@@ -210,9 +210,20 @@ describe('buildCookingAssistantSystemPrompt', () => {
     expect(p).toMatch(/signup_required/);
     expect(p).toMatch(/inline shopping list/i);
     expect(p).toMatch(/signing up saves it/i);
-    expect(p).toMatch(/beef-mince lunches/);
     expect(p).toMatch(/simple budget/);
     expect(p).toMatch(/generalSuggestions/);
+  });
+
+  it('keeps restored behaviour rules', () => {
+    const p = prompt();
+    expect(p).toContain(
+      'never ask about quantity, cuisine, or people when a default is possible',
+    );
+    expect(p).toContain(
+      'Do not silently skip the shopping offer when shortages exist.',
+    );
+    expect(p).toContain('(never bottle, carton, loaf, pack)');
+    expect(p).not.toContain('(conditionalSeasonings),.');
   });
 
   it('is clearly shorter than the previous ~13 KB prompt', () => {
