@@ -26,7 +26,7 @@ export type Env = {
   DEEPSEEK_API_KEY?: string;
   /** Anthropic API key (secret). Empty => chat falls back to the DeepSeek/OpenAI gateway path. */
   ANTHROPIC_API_KEY?: string;
-  /** Anthropic chat model (default claude-opus-5-5). */
+  /** Anthropic chat model (default claude-sonnet-5-5). */
   ANTHROPIC_MODEL?: string;
   /** Anthropic planner model (default = ANTHROPIC_MODEL). */
   ANTHROPIC_PLANNER_MODEL?: string;

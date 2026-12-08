@@ -2,7 +2,7 @@
 
 ## What / why
 Chat quality: route all chat LLM calls (`completeChat`) to Anthropic Claude by default
-(`ANTHROPIC_MODEL`, default `claude-opus-5-5`; optional `ANTHROPIC_PLANNER_MODEL`).
+(`ANTHROPIC_MODEL`, default `claude-sonnet-5-5`; optional `ANTHROPIC_PLANNER_MODEL`).
 The existing AI Gateway OpenAI/DeepSeek path remains as an automatic fallback.
 
 ## Scope

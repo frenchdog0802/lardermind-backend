@@ -3,7 +3,7 @@ import type { Env } from '../env';
 export const DEFAULT_AI_GATEWAY_ID = 'default';
 export const DEFAULT_LLM_MODEL = 'deepseek-flash';
 export const DEFAULT_PLANNER_MODEL = 'deepseek-v4-pro';
-export const DEFAULT_ANTHROPIC_MODEL = 'claude-opus-5-5';
+export const DEFAULT_ANTHROPIC_MODEL = 'claude-sonnet-5-5';
 export const DEFAULT_VISION_MODEL = 'gpt-4o';
 export const DEFAULT_VISION_TIMEOUT_MS = 60_000;
 

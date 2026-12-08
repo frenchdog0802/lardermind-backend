@@ -114,10 +114,43 @@ const STRINGS = {
   missingIngredients: { en: 'missing ingredients', zh: '缺少的食材', es: 'ingredientes que faltan', fr: 'ingrédients manquants', de: 'fehlende Zutaten', ja: '足りない食材' },
   updatePreferences: { en: 'update preferences', zh: '更新偏好設定', es: 'actualizar preferencias', fr: 'mettre à jour les préférences', de: 'Einstellungen aktualisieren', ja: '設定を更新' },
   recipe: { en: 'recipe', zh: '食譜', es: 'receta', fr: 'recette', de: 'Rezept', ja: 'レシピ' },
+  statusPlanning: { en: 'Planning your week…', zh: '正在規劃你的一週餐點…', es: 'Planificando tu semana…', fr: 'Je planifie ta semaine…', de: 'Plane deine Woche…', ja: '1週間の献立を考えています…' },
+  statusShopping: { en: 'Adding to shopping list…', zh: '正在加入購物清單…', es: 'Añadiendo a la lista de compras…', fr: 'Ajout à la liste de courses…', de: 'Füge zur Einkaufsliste hinzu…', ja: '買い物リストに追加しています…' },
+  statusSaveRecipe: { en: 'Saving recipe…', zh: '正在儲存食譜…', es: 'Guardando la receta…', fr: 'Enregistrement de la recette…', de: 'Speichere das Rezept…', ja: 'レシピを保存しています…' },
+  statusPantryCheck: { en: 'Checking your pantry…', zh: '正在查看你的食材庫…', es: 'Revisando tu despensa…', fr: 'Je regarde ton garde-manger…', de: 'Prüfe deinen Vorrat…', ja: 'パントリーを確認しています…' },
+  statusPantryUpdate: { en: 'Updating your pantry…', zh: '正在更新你的食材庫…', es: 'Actualizando tu despensa…', fr: 'Mise à jour du garde-manger…', de: 'Aktualisiere deinen Vorrat…', ja: 'パントリーを更新しています…' },
+  statusRecipes: { en: 'Looking through recipes…', zh: '正在翻閱食譜…', es: 'Buscando entre las recetas…', fr: 'Je parcours les recettes…', de: 'Durchsuche die Rezepte…', ja: 'レシピを探しています…' },
+  statusDefault: { en: 'Working on it…', zh: '處理中…', es: 'Trabajando en ello…', fr: "J'y travaille…", de: 'Ich arbeite daran…', ja: '処理しています…' },
   meal: { en: 'meal', zh: '餐點', es: 'comida', fr: 'repas', de: 'Mahlzeit', ja: '食事' },
 } as const;
 
 export type ServerStringKey = keyof typeof STRINGS;
+
+const TOOL_STATUS_KEY: Record<string, ServerStringKey> = {
+  planMeals: 'statusPlanning',
+  addRecipeToMenu: 'statusPlanning',
+  listMealPlans: 'statusPlanning',
+  addItemsToShoppingList: 'statusShopping',
+  addMealPlanShortagesToShoppingList: 'statusShopping',
+  createRecipe: 'statusSaveRecipe',
+  updateRecipe: 'statusSaveRecipe',
+  listPantry: 'statusPantryCheck',
+  suggestMealsFromPantry: 'statusPantryCheck',
+  getMealPlanAvailability: 'statusPantryCheck',
+  addPantryItems: 'statusPantryUpdate',
+  updatePantryItems: 'statusPantryUpdate',
+  removePantryItems: 'statusPantryUpdate',
+  listMyRecipes: 'statusRecipes',
+  getRecipeDetails: 'statusRecipes',
+};
+
+/** Short, friendly progress text for a tool call (SSE `status` event), in the reply language. */
+export function toolStatusMessage(
+  toolName: string,
+  language: ChatLanguage = DEFAULT_CHAT_LANGUAGE,
+): string {
+  return t(TOOL_STATUS_KEY[toolName] ?? 'statusDefault', language);
+}
 
 export function t(key: ServerStringKey, language: ChatLanguage = DEFAULT_CHAT_LANGUAGE): string {
   return STRINGS[key][language];

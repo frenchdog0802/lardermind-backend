@@ -22,6 +22,8 @@ describe('Workers AI chat deprecation guard', () => {
     expect(wranglerToml.match(/^LLM_PROVIDER\s*=\s*"anthropic"/gm)).toHaveLength(2);
     expect(wranglerToml.match(/^LLM_FALLBACK_PROVIDER\s*=\s*"openai"/gm)).toHaveLength(2);
     expect(wranglerToml.match(/OPENAI_VISION_MODEL\s*=\s*"gpt-4o"/g)).toHaveLength(2);
+    // Anthropic model is pinned explicitly in production and staging.
+    expect(wranglerToml.match(/^ANTHROPIC_MODEL\s*=\s*"claude-sonnet-5-5"/gm)).toHaveLength(2);
     expect(wranglerToml).toMatch(/CF_ACCOUNT_ID\s*=/);
     expect(wranglerToml).toMatch(/AI_GATEWAY_ID\s*=\s*"default"/);
   });

@@ -16,6 +16,8 @@ type StreamChatInput = {
   isGuest?: boolean;
   /** Optional client reply language (language tag). */
   language?: string;
+  /** Workers `ctx.waitUntil`: keeps the turn running (and persisted) if the client disconnects. */
+  waitUntil?: (promise: Promise<unknown>) => void;
 };
 
 function chunkText(text: string, size = 24): string[] {
@@ -27,16 +29,35 @@ function chunkText(text: string, size = 24): string[] {
   return chunks;
 }
 
+/**
+ * SSE contract (backward compatible; clients ignore events they do not know):
+ *   session, status {tool?,message}, token "<text>", reset {} (NEW, optional),
+ *   session_title, interrupt, done, error.
+ * `token` events are a live preview. `done` / `interrupt` carry the authoritative final
+ * message and always replace whatever was streamed. `reset` tells newer clients that the
+ * text streamed so far is not part of the final message (text before tool calls, a
+ * discarded draft, or a failed provider stream) so it can be cleared early.
+ */
 export function streamCookingChat(env: Env, input: StreamChatInput): Response {
   const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
   const writer = writable.getWriter();
   const encoder = new TextEncoder();
 
-  const writeEvent = async (event: string, data: string) => {
-    await writer.write(encoder.encode(formatSseEvent(event, data)));
+  // Writes are serialized through one promise chain so synchronous model callbacks keep
+  // their order. A failed write (client gone) is swallowed: the turn must still finish
+  // and be persisted.
+  let chain: Promise<void> = Promise.resolve();
+  const writeEvent = (event: string, data: string): Promise<void> => {
+    chain = chain.then(() =>
+      writer.write(encoder.encode(formatSseEvent(event, data))).catch(() => undefined),
+    );
+    return chain;
   };
 
-  void (async () => {
+  // Text streamed since the last reset, to know whether the final reply was already shown.
+  let streamedText = '';
+
+  const run = (async () => {
     try {
       // Tell the client which session this turn belongs to so follow-up messages
       // reuse it (otherwise a client without a session id spawns a new one per turn).
@@ -56,6 +77,19 @@ export function streamCookingChat(env: Env, input: StreamChatInput): Response {
         clientLocalDate: input.clientLocalDate,
         isGuest: input.isGuest,
         language: input.language,
+        stream: {
+          onTextDelta: (text) => {
+            streamedText += text;
+            void writeEvent('token', JSON.stringify(text));
+          },
+          onReset: () => {
+            streamedText = '';
+            void writeEvent('reset', '{}');
+          },
+          onStatus: (status) => {
+            void writeEvent('status', JSON.stringify(status));
+          },
+        },
       });
 
       if (turn.kind === 'busy' || turn.kind === 'error' || turn.kind === 'quota') {
@@ -103,8 +137,12 @@ export function streamCookingChat(env: Env, input: StreamChatInput): Response {
         // Title failures must not block the chat turn.
       }
 
-      for (const token of chunkText(turn.response.message)) {
-        await writeEvent('token', JSON.stringify(token));
+      // Nothing was streamed live (non-streaming path, e.g. typed approval or a mocked
+      // model): fall back to chunking the final text so clients still see progress.
+      if (!streamedText) {
+        for (const token of chunkText(turn.response.message)) {
+          await writeEvent('token', JSON.stringify(token));
+        }
       }
 
       await writeEvent(
@@ -126,12 +164,14 @@ export function streamCookingChat(env: Env, input: StreamChatInput): Response {
       );
     } finally {
       try {
+        await chain;
         await writer.close();
       } catch {
         // already closed
       }
     }
   })();
+  input.waitUntil?.(run);
 
   return sseResponse(readable);
 }

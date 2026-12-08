@@ -69,6 +69,7 @@ import {
   normalizeChatLanguage,
   resolveChatLanguage,
   t,
+  toolStatusMessage,
   userTextsOf,
   type ChatLanguage,
 } from './language';
@@ -101,7 +102,22 @@ export type CompleteChatFn = (input: {
   tools?: typeof COOKING_TOOLS;
   toolChoice?: 'auto' | 'required';
   profile?: LlmProfile;
+  onTextDelta?: (text: string) => void;
+  onTextReset?: () => void;
 }) => Promise<ChatCompletionResult>;
+
+/**
+ * Optional live-output hooks (only the /api/chat/stream route passes them).
+ * The final answer is still the returned AgentTurnResult; streamed text is a preview.
+ */
+export type AgentStreamHooks = {
+  /** Text of the model call currently in flight. */
+  onTextDelta?: (text: string) => void;
+  /** Everything streamed so far is NOT part of the final message; discard it. */
+  onReset?: () => void;
+  /** Friendly progress text while tools run. */
+  onStatus?: (status: { tool: string; message: string }) => void;
+};
 
 export type ExecuteToolFn = (
   db: D1Database,
@@ -324,9 +340,11 @@ async function runToolLoop(
     previousAssistantText?: string | null;
     language?: ChatLanguage;
     profile?: LlmProfile;
+    stream?: AgentStreamHooks;
   } = {},
 ): Promise<AgentTurnResult> {
   const language = options.language ?? 'en';
+  const hooks = options.stream;
   const profile = options.profile ?? 'chat';
   const cardEvents: ToolCardEvent[] = [];
   const maxRounds = recursionLimit(env);
@@ -355,19 +373,39 @@ async function runToolLoop(
   };
 
   for (let round = 0; round < maxRounds; round++) {
+    // Text streamed during this model call. Whatever is not part of the final message
+    // (text before tool calls, a discarded nudge draft) is cleared with onReset.
+    let streamedChars = 0;
     const result = await complete({
       env,
       messages,
       tools,
       toolChoice,
       profile,
+      ...(hooks?.onTextDelta
+        ? {
+            onTextDelta: (text: string) => {
+              streamedChars += text.length;
+              hooks.onTextDelta?.(text);
+            },
+            onTextReset: () => {
+              streamedChars = 0;
+              hooks.onReset?.();
+            },
+          }
+        : {}),
     });
     toolChoice = 'auto';
+    const discardStreamed = () => {
+      if (streamedChars > 0) hooks?.onReset?.();
+      streamedChars = 0;
+    };
 
     if (result.toolCalls.length === 0) {
       if (mutatingIntent && cardEvents.length === 0) {
         if (!mutationNudgeUsed) {
           mutationNudgeUsed = true;
+          discardStreamed();
           messages.push({ role: 'user', content: MUTATION_TOOL_NUDGE });
           toolChoice = 'required';
           continue;
@@ -401,6 +439,18 @@ async function runToolLoop(
           data: card.data,
         },
       };
+    }
+
+    // Pre-tool text is not part of the final message: clear it, then show progress.
+    discardStreamed();
+    if (hooks?.onStatus) {
+      const seen = new Set<string>();
+      for (const tc of result.toolCalls) {
+        const message = toolStatusMessage(tc.name, language);
+        if (seen.has(message)) continue;
+        seen.add(message);
+        hooks.onStatus({ tool: tc.name, message });
+      }
     }
 
     messages.push(result.rawAssistantMessage);
@@ -639,6 +689,8 @@ export async function runAgentTurn(
     isGuest?: boolean;
     /** Optional client reply language ('zh' | 'en' | locale tag); detected when absent. */
     language?: string;
+    /** Live-output hooks; only the stream route sets this. */
+    stream?: AgentStreamHooks;
   },
   deps?: AgentDeps,
 ): Promise<AgentTurnResult> {
@@ -778,6 +830,7 @@ export async function runAgentTurn(
         language,
         previousAssistantText,
         profile,
+        stream: input.stream,
       },
     );
 

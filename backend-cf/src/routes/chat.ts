@@ -194,7 +194,16 @@ chatRoutes.post('/api/chat/stream', async (c) => {
     sessionId = created.id;
   }
 
+  let waitUntil: ((promise: Promise<unknown>) => void) | undefined;
+  try {
+    const ctx = c.executionCtx;
+    waitUntil = (promise) => ctx.waitUntil(promise);
+  } catch {
+    // No execution context (tests / non-Workers runtime).
+  }
+
   return streamCookingChat(c.env, {
+    waitUntil,
     userId,
     sessionId,
     message: body.message.trim(),

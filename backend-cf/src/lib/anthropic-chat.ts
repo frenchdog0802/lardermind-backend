@@ -27,7 +27,11 @@ export type AnthropicMessage = { role: 'user' | 'assistant'; content: Block[] };
 
 /** Failure with a short, non-sensitive reason code (safe to log). */
 export class AnthropicError extends Error {
-  constructor(readonly reason: string) {
+  constructor(
+    readonly reason: string,
+    /** Streaming only: text deltas were already forwarded before the failure. */
+    readonly textEmitted = false,
+  ) {
     super(`Anthropic request failed (${reason})`);
   }
 }
@@ -250,11 +254,8 @@ async function attempt(
   }
 }
 
-/**
- * Call the Anthropic Messages API directly. Throws AnthropicError (reason code only,
- * no content/keys) on any failure so the caller can fall back.
- */
-export async function completeAnthropic(input: {
+
+type AnthropicCallInput = {
   env: Env;
   apiKey: string;
   messages: LlmMessage[];
@@ -262,7 +263,12 @@ export async function completeAnthropic(input: {
   toolChoice?: 'auto' | 'required';
   maxTokens?: number;
   profile?: LlmProfile;
-}): Promise<ChatCompletionResult & { provider: 'anthropic'; model: string }> {
+};
+
+function buildRequest(
+  input: AnthropicCallInput,
+  stream: boolean,
+): { model: string; payload: string } {
   const model =
     input.profile === 'planner'
       ? resolveAnthropicPlannerModel(input.env)
@@ -276,12 +282,23 @@ export async function completeAnthropic(input: {
         : DEFAULT_MAX_TOKENS,
     messages: converted.messages,
   };
+  if (stream) body.stream = true;
   if (converted.system) body.system = converted.system;
   if (input.tools?.length) {
     body.tools = toAnthropicTools(input.tools);
     body.tool_choice = { type: input.toolChoice === 'required' ? 'any' : 'auto' };
   }
-  const payload = JSON.stringify(body);
+  return { model, payload: JSON.stringify(body) };
+}
+
+/**
+ * Call the Anthropic Messages API directly. Throws AnthropicError (reason code only,
+ * no content/keys) on any failure so the caller can fall back.
+ */
+export async function completeAnthropic(
+  input: AnthropicCallInput,
+): Promise<ChatCompletionResult & { provider: 'anthropic'; model: string }> {
+  const { model, payload } = buildRequest(input, false);
 
   const started = Date.now();
   let outcome = await attempt(input.apiKey, payload);
@@ -291,6 +308,230 @@ export async function completeAnthropic(input: {
   const { usage, ...rest } = outcome.result;
   console.log(
     `llm: provider=anthropic model=${model} latencyMs=${Date.now() - started} inTokens=${usage.inputTokens ?? '?'} outTokens=${usage.outputTokens ?? '?'}`,
+  );
+  return { ...rest, provider: 'anthropic', model };
+}
+
+// ---------------------------------------------------------------------------
+// Streaming (Messages API with "stream": true)
+// ---------------------------------------------------------------------------
+
+type StreamBlock =
+  | { type: 'text'; text: string }
+  | { type: 'tool_use'; id: string; name: string; json: string };
+
+type StreamEvent = {
+  type?: string;
+  index?: number;
+  message?: { usage?: { input_tokens?: number; output_tokens?: number } };
+  content_block?: { type?: string; id?: string; name?: string; text?: string };
+  delta?: { type?: string; text?: string; partial_json?: string; stop_reason?: string };
+  usage?: { input_tokens?: number; output_tokens?: number };
+  error?: { type?: string };
+};
+
+/** Parse one SSE block into its JSON data payload (the event name is also in `data.type`). */
+function parseSseData(block: string): StreamEvent | null {
+  const data = block
+    .split('\n')
+    .filter((l) => l.startsWith('data:'))
+    .map((l) => l.slice(5).trimStart())
+    .join('\n');
+  if (!data) return null;
+  try {
+    const v = JSON.parse(data) as unknown;
+    return v && typeof v === 'object' ? (v as StreamEvent) : null;
+  } catch {
+    return null;
+  }
+}
+
+type AttemptOutcome = {
+  result?: ReturnType<typeof parseAnthropicResponse>;
+  retryable: boolean;
+  reason: string;
+};
+
+async function streamAttempt(
+  apiKey: string,
+  body: string,
+  onTextDelta: (text: string) => void,
+  emitted: { count: number },
+): Promise<AttemptOutcome> {
+  const controller = new AbortController();
+  // Idle timeout, reset on every received chunk so long replies are not cut off.
+  let timer = setTimeout(() => controller.abort(), ANTHROPIC_TIMEOUT_MS);
+  const touch = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => controller.abort(), ANTHROPIC_TIMEOUT_MS);
+  };
+  try {
+    let response: Response;
+    try {
+      response = await fetch(ANTHROPIC_MESSAGES_URL, {
+        method: 'POST',
+        headers: {
+          'x-api-key': apiKey,
+          'anthropic-version': ANTHROPIC_VERSION,
+          'content-type': 'application/json',
+        },
+        body,
+        signal: controller.signal,
+      });
+    } catch {
+      throw new AnthropicError(controller.signal.aborted ? 'timeout' : 'network');
+    }
+    if (!response.ok) {
+      return { retryable: isRetryable(response.status), reason: `http_${response.status}` };
+    }
+    if (!response.body) return { retryable: true, reason: 'bad_body' };
+
+    const blocks: Array<StreamBlock | undefined> = [];
+    let stopReason: string | undefined;
+    let inputTokens: number | undefined;
+    let outputTokens: number | undefined;
+    let finished = false;
+    let streamError: string | undefined;
+
+    const emit = (text: string) => {
+      emitted.count++;
+      onTextDelta(text);
+    };
+
+    const handle = (ev: StreamEvent) => {
+      switch (ev.type) {
+        case 'message_start':
+          inputTokens = ev.message?.usage?.input_tokens ?? inputTokens;
+          outputTokens = ev.message?.usage?.output_tokens ?? outputTokens;
+          break;
+        case 'content_block_start': {
+          const cb = ev.content_block;
+          const i = ev.index ?? blocks.length;
+          if (cb?.type === 'text') {
+            blocks[i] = { type: 'text', text: cb.text ?? '' };
+            if (cb.text) emit(cb.text);
+          } else if (cb?.type === 'tool_use') {
+            blocks[i] = { type: 'tool_use', id: cb.id ?? '', name: cb.name ?? '', json: '' };
+          }
+          break;
+        }
+        case 'content_block_delta': {
+          const b = blocks[ev.index ?? -1];
+          const d = ev.delta;
+          if (b?.type === 'text' && d?.type === 'text_delta' && d.text) {
+            b.text += d.text;
+            emit(d.text);
+          } else if (b?.type === 'tool_use' && d?.type === 'input_json_delta') {
+            b.json += d.partial_json ?? '';
+          }
+          break;
+        }
+        case 'message_delta':
+          stopReason = ev.delta?.stop_reason ?? stopReason;
+          outputTokens = ev.usage?.output_tokens ?? outputTokens;
+          break;
+        case 'message_stop':
+          finished = true;
+          break;
+        case 'error':
+          streamError = `stream_${ev.error?.type ?? 'error'}`;
+          break;
+        default:
+          break; // ping and unknown events are ignored
+      }
+    };
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    try {
+      while (!streamError) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        touch();
+        buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
+        const parts = buffer.split('\n\n');
+        buffer = parts.pop() ?? '';
+        for (const part of parts) {
+          const ev = parseSseData(part);
+          if (ev) handle(ev);
+        }
+      }
+      if (!streamError) {
+        const tail = parseSseData(buffer);
+        if (tail) handle(tail);
+      }
+    } catch {
+      return { retryable: true, reason: controller.signal.aborted ? 'timeout' : 'stream_read' };
+    }
+    if (streamError) {
+      void reader.cancel().catch(() => undefined);
+      return { retryable: true, reason: streamError };
+    }
+    if (!finished) return { retryable: true, reason: 'stream_truncated' };
+
+    const content: unknown[] = [];
+    for (const b of blocks) {
+      if (!b) continue;
+      if (b.type === 'text') {
+        content.push({ type: 'text', text: b.text });
+        continue;
+      }
+      if (b.json.trim()) {
+        try {
+          JSON.parse(b.json);
+        } catch {
+          return { retryable: true, reason: 'bad_tool_json' };
+        }
+      }
+      content.push({ type: 'tool_use', id: b.id, name: b.name, input: parseJsonObject(b.json) });
+    }
+    try {
+      const parsed = parseAnthropicResponse({
+        content,
+        stop_reason: stopReason,
+        usage: { input_tokens: inputTokens, output_tokens: outputTokens },
+      });
+      return { result: parsed, retryable: false, reason: '' };
+    } catch (e) {
+      return { retryable: true, reason: e instanceof AnthropicError ? e.reason : 'bad_body' };
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Streaming variant of completeAnthropic. `onTextDelta` receives each text delta as it
+ * arrives; the resolved value equals what completeAnthropic would return.
+ *
+ * Failure rules: a retryable failure before any text delta was forwarded is retried once.
+ * After text was forwarded there is no retry; the thrown AnthropicError has
+ * `textEmitted = true` so the caller can tell the client to discard the partial text
+ * before falling back.
+ */
+export async function completeAnthropicStream(
+  input: AnthropicCallInput & { onTextDelta: (text: string) => void },
+): Promise<ChatCompletionResult & { provider: 'anthropic'; model: string }> {
+  const { model, payload } = buildRequest(input, true);
+  const emitted = { count: 0 };
+  const started = Date.now();
+
+  const run = async () => {
+    try {
+      return await streamAttempt(input.apiKey, payload, input.onTextDelta, emitted);
+    } catch (e) {
+      if (e instanceof AnthropicError) throw new AnthropicError(e.reason, emitted.count > 0);
+      throw e;
+    }
+  };
+  let outcome = await run();
+  if (!outcome.result && outcome.retryable && emitted.count === 0) outcome = await run();
+  if (!outcome.result) throw new AnthropicError(outcome.reason, emitted.count > 0);
+
+  const { usage, ...rest } = outcome.result;
+  console.log(
+    `llm: provider=anthropic model=${model} stream=1 latencyMs=${Date.now() - started} inTokens=${usage.inputTokens ?? '?'} outTokens=${usage.outputTokens ?? '?'}`,
   );
   return { ...rest, provider: 'anthropic', model };
 }

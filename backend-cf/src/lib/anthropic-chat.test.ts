@@ -128,7 +128,7 @@ describe('completeChat with anthropic (default)', () => {
     });
     expect(r.content).toBe('hello world');
     expect(r.provider).toBe('anthropic');
-    expect(r.model).toBe('claude-opus-5-5');
+    expect(r.model).toBe('claude-sonnet-5-5');
     expect(r.rawAssistantMessage).toEqual({ role: 'assistant', content: 'hello world' });
     const [url, init] = fn.mock.calls[0];
     expect(url).toBe('https://api.anthropic.com/v1/messages');
@@ -138,7 +138,7 @@ describe('completeChat with anthropic (default)', () => {
       'content-type': 'application/json',
     });
     const body = bodyOf(fn, 0);
-    expect(body.model).toBe('claude-opus-5-5');
+    expect(body.model).toBe('claude-sonnet-5-5');
     expect(body.model).not.toBe('deepseek-chat');
     expect(body.system).toBe('S');
     expect(body.max_tokens).toBe(8192);
@@ -152,9 +152,9 @@ describe('completeChat with anthropic (default)', () => {
     const tools: LlmToolDefinition[] = [
       { type: 'function', function: { name: 't', description: 'd', parameters: { type: 'object', properties: {} } } },
     ];
-    const e = { ...env, ANTHROPIC_MODEL: 'claude-sonnet-5-5' } as Env;
+    const e = { ...env, ANTHROPIC_MODEL: 'claude-haiku-5-5' } as Env;
     await completeChat({ env: e, messages: [{ role: 'user', content: 'x' }], maxTokens: 50, tools, toolChoice: 'required' });
-    expect(bodyOf(fn, 0).model).toBe('claude-sonnet-5-5');
+    expect(bodyOf(fn, 0).model).toBe('claude-haiku-5-5');
     expect(bodyOf(fn, 0).max_tokens).toBe(50);
     expect(bodyOf(fn, 0).tool_choice).toEqual({ type: 'any' });
     await completeChat({

@@ -7,7 +7,7 @@ import {
   resolveLlmModel,
   resolvePlannerModel,
 } from './ai-gateway';
-import { AnthropicError, completeAnthropic } from './anthropic-chat';
+import { AnthropicError, completeAnthropic, completeAnthropicStream } from './anthropic-chat';
 import { CHAT_REPLY_FAILED_MESSAGE } from './safe-error';
 
 export type LlmMessage = {
@@ -211,6 +211,14 @@ type CompleteChatInput = {
   maxTokens?: number;
   /** Model profile; defaults to `chat`. */
   profile?: LlmProfile;
+  /**
+   * Streaming (chat stream route only): called with each text delta as it arrives.
+   * Anthropic streams natively; the gateway fallback stays non-streaming and emits its
+   * final text as one delta. When omitted the call is non-streaming, as before.
+   */
+  onTextDelta?: (text: string) => void;
+  /** Called when text already passed to onTextDelta must be discarded (stream failed mid-way). */
+  onTextReset?: () => void;
 };
 
 /**
@@ -225,14 +233,20 @@ export async function completeChat(input: CompleteChatInput): Promise<ChatComple
       console.warn('llm: ANTHROPIC_API_KEY missing; falling back to gateway provider');
     } else {
       try {
+        if (input.onTextDelta) {
+          return await completeAnthropicStream({ ...input, apiKey, onTextDelta: input.onTextDelta });
+        }
         return await completeAnthropic({ ...input, apiKey });
       } catch (e) {
         const reason = e instanceof AnthropicError ? e.reason : 'error';
         console.warn(`llm: anthropic failed (${reason}); falling back to gateway provider`);
+        if (e instanceof AnthropicError && e.textEmitted) input.onTextReset?.();
       }
     }
   }
-  return completeViaGateway(input);
+  const result = await completeViaGateway(input);
+  if (input.onTextDelta && result.content) input.onTextDelta(result.content);
+  return result;
 }
 
 async function completeViaGateway(input: CompleteChatInput): Promise<ChatCompletionResult> {
