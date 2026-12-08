@@ -21,6 +21,12 @@ export type LlmMessage = {
    * the API (required when thinking mode runs tool calls).
    */
   reasoning_content?: string;
+  /**
+   * Anthropic thinking / redacted_thinking blocks of this assistant turn, stored verbatim
+   * (with signature) and replayed first in the assistant message. Never shown to users;
+   * stripped for the OpenAI/DeepSeek gateway.
+   */
+  anthropic_thinking?: unknown[];
 };
 
 /** `chat` = deepseek-flash non-thinking; `planner` = deepseek-v4-pro thinking. */
@@ -94,10 +100,18 @@ export function parseToolCallsFromMessage(
   return out;
 }
 
+function stripThinking(messages: LlmMessage[]): LlmMessage[] {
+  return messages.map((m) => {
+    if (m.anthropic_thinking === undefined) return m;
+    const { anthropic_thinking: _drop, ...rest } = m;
+    return rest;
+  });
+}
+
 function stripReasoning(messages: LlmMessage[]): LlmMessage[] {
   return messages.map((m) => {
-    if (m.reasoning_content === undefined) return m;
-    const { reasoning_content: _drop, ...rest } = m;
+    if (m.reasoning_content === undefined && m.anthropic_thinking === undefined) return m;
+    const { reasoning_content: _drop, anthropic_thinking: _drop2, ...rest } = m;
     return rest;
   });
 }
@@ -219,6 +233,8 @@ type CompleteChatInput = {
   onTextDelta?: (text: string) => void;
   /** Called when text already passed to onTextDelta must be discarded (stream failed mid-way). */
   onTextReset?: () => void;
+  /** Anthropic streaming: a tool_use block started (name known, input still generating). */
+  onToolStart?: (name: string) => void;
 };
 
 /**
@@ -234,7 +250,12 @@ export async function completeChat(input: CompleteChatInput): Promise<ChatComple
     } else {
       try {
         if (input.onTextDelta) {
-          return await completeAnthropicStream({ ...input, apiKey, onTextDelta: input.onTextDelta });
+          return await completeAnthropicStream({
+            ...input,
+            apiKey,
+            onTextDelta: input.onTextDelta,
+            onToolStart: input.onToolStart,
+          });
         }
         return await completeAnthropic({ ...input, apiKey });
       } catch (e) {
@@ -308,7 +329,7 @@ async function completeViaGateway(input: CompleteChatInput): Promise<ChatComplet
     // Planner trouble (e.g. 400 for history lacking reasoning_content, outage)
     // must not break the chat: retry once on the chat model.
     try {
-      response = await send('planner', input.messages);
+      response = await send('planner', stripThinking(input.messages));
     } catch {
       response = new Response(null, { status: 599 });
     }

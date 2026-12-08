@@ -30,6 +30,10 @@ export type Env = {
   ANTHROPIC_MODEL?: string;
   /** Anthropic planner model (default = ANTHROPIC_MODEL). */
   ANTHROPIC_PLANNER_MODEL?: string;
+  /** between_tools (default) | adaptive | none/omit (send no thinking field). */
+  ANTHROPIC_THINKING?: string;
+  /** Optional low|medium|high -> output_config.effort. */
+  ANTHROPIC_EFFORT?: string;
   /** Chat provider: "anthropic" | "deepseek" | "openai" (default anthropic). */
   LLM_PROVIDER?: string;
   /** Gateway fallback when primary is anthropic: "openai" | "deepseek" (default openai if OPENAI_API_KEY set, else deepseek). */

@@ -104,6 +104,7 @@ export type CompleteChatFn = (input: {
   profile?: LlmProfile;
   onTextDelta?: (text: string) => void;
   onTextReset?: () => void;
+  onToolStart?: (name: string) => void;
 }) => Promise<ChatCompletionResult>;
 
 /**
@@ -147,6 +148,7 @@ function messagesToPending(
     if (m.tool_call_id) out.tool_call_id = m.tool_call_id;
     if (m.name) out.name = m.name;
     if (m.reasoning_content) out.reasoning_content = m.reasoning_content;
+    if (m.anthropic_thinking?.length) out.anthropic_thinking = m.anthropic_thinking;
     return out;
   });
 }
@@ -171,6 +173,9 @@ function pendingToMessages(
     }
     if (typeof m.reasoning_content === 'string') {
       msg.reasoning_content = m.reasoning_content;
+    }
+    if (Array.isArray(m.anthropic_thinking)) {
+      msg.anthropic_thinking = m.anthropic_thinking;
     }
     return msg;
   });
@@ -376,12 +381,24 @@ async function runToolLoop(
     // Text streamed during this model call. Whatever is not part of the final message
     // (text before tool calls, a discarded nudge draft) is cleared with onReset.
     let streamedChars = 0;
+    // Status messages already sent early (tool_use block start), so they are not repeated.
+    const earlyStatus = new Set<string>();
     const result = await complete({
       env,
       messages,
       tools,
       toolChoice,
       profile,
+      ...(hooks?.onStatus
+        ? {
+            onToolStart: (name: string) => {
+              const message = toolStatusMessage(name, language);
+              if (earlyStatus.has(message)) return;
+              earlyStatus.add(message);
+              hooks.onStatus?.({ tool: name, message });
+            },
+          }
+        : {}),
       ...(hooks?.onTextDelta
         ? {
             onTextDelta: (text: string) => {
@@ -447,7 +464,7 @@ async function runToolLoop(
       const seen = new Set<string>();
       for (const tc of result.toolCalls) {
         const message = toolStatusMessage(tc.name, language);
-        if (seen.has(message)) continue;
+        if (seen.has(message) || earlyStatus.has(message)) continue;
         seen.add(message);
         hooks.onStatus({ tool: tc.name, message });
       }

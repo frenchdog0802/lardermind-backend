@@ -22,7 +22,14 @@ type ToolResultBlock = {
   content: string;
   is_error?: boolean;
 };
-type Block = TextBlock | ToolUseBlock | ToolResultBlock;
+/** Opaque thinking / redacted_thinking block, stored and replayed verbatim (with signature). */
+type ThinkingBlock = { type: 'thinking' | 'redacted_thinking' } & Record<string, unknown>;
+type Block = TextBlock | ToolUseBlock | ToolResultBlock | ThinkingBlock;
+
+function isThinkingBlock(b: unknown): b is ThinkingBlock {
+  const t = (b as { type?: unknown } | null)?.type;
+  return t === 'thinking' || t === 'redacted_thinking';
+}
 export type AnthropicMessage = { role: 'user' | 'assistant'; content: Block[] };
 
 /** Failure with a short, non-sensitive reason code (safe to log). */
@@ -58,7 +65,8 @@ function push(out: AnthropicMessage[], role: 'user' | 'assistant', blocks: Block
       const lastRest = last.content.filter((b) => b.type !== 'tool_result');
       last.content = [...lastResults, ...results, ...lastRest, ...rest];
     } else {
-      last.content.push(...blocks);
+      // Thinking blocks must lead the assistant message; drop later ones when merging.
+      last.content.push(...blocks.filter((b) => !isThinkingBlock(b)));
     }
   } else {
     out.push({ role, content: [...blocks] });
@@ -87,6 +95,7 @@ export function toAnthropicMessages(messages: LlmMessage[]): {
       if (m.content?.trim()) push(out, 'user', [{ type: 'text', text: m.content }]);
     } else if (m.role === 'assistant') {
       const blocks: Block[] = [];
+      for (const tb of m.anthropic_thinking ?? []) if (isThinkingBlock(tb)) blocks.push(tb);
       if (m.content?.trim()) blocks.push({ type: 'text', text: m.content });
       for (const tc of m.tool_calls ?? []) {
         if (!tc?.id || !tc.function?.name) continue;
@@ -181,8 +190,10 @@ export function parseAnthropicResponse(json: unknown): ChatCompletionResult & {
   }
   let content = '';
   const toolCalls: ParsedToolCall[] = [];
+  const thinking: unknown[] = [];
   for (const b of res.content) {
-    if (b?.type === 'text' && typeof b.text === 'string') content += b.text;
+    if (isThinkingBlock(b)) thinking.push(b);
+    else if (b?.type === 'text' && typeof b.text === 'string') content += b.text;
     else if (b?.type === 'tool_use' && b.name) {
       const input =
         b.input && typeof b.input === 'object' && !Array.isArray(b.input)
@@ -195,6 +206,7 @@ export function parseAnthropicResponse(json: unknown): ChatCompletionResult & {
     throw new AnthropicError('truncated_tool_call');
   }
   const rawAssistantMessage: LlmMessage = { role: 'assistant', content: content || null };
+  if (thinking.length) rawAssistantMessage.anthropic_thinking = thinking;
   if (toolCalls.length) {
     rawAssistantMessage.tool_calls = toolCalls.map(
       (tc): LlmToolCall => ({
@@ -265,6 +277,22 @@ type AnthropicCallInput = {
   profile?: LlmProfile;
 };
 
+/**
+ * ANTHROPIC_THINKING: between_tools (default) | adaptive | none/omit (no field).
+ * claude-sonnet-5-5 thinks adaptively by default (slow first token) and rejects
+ * `disabled`; `between_tools` skips thinking before the reply.
+ */
+export function thinkingConfig(env: Env): { type: string } | undefined {
+  const v = (env.ANTHROPIC_THINKING || '').trim().toLowerCase();
+  if (v === 'none' || v === 'omit') return undefined;
+  return { type: v === 'adaptive' ? 'adaptive' : 'between_tools' };
+}
+
+function effortConfig(env: Env): string | undefined {
+  const v = (env.ANTHROPIC_EFFORT || '').trim().toLowerCase();
+  return v === 'low' || v === 'medium' || v === 'high' ? v : undefined;
+}
+
 function buildRequest(
   input: AnthropicCallInput,
   stream: boolean,
@@ -282,6 +310,10 @@ function buildRequest(
         : DEFAULT_MAX_TOKENS,
     messages: converted.messages,
   };
+  const thinking = thinkingConfig(input.env);
+  if (thinking) body.thinking = thinking;
+  const effort = effortConfig(input.env);
+  if (effort) body.output_config = { effort };
   if (stream) body.stream = true;
   if (converted.system) body.system = converted.system;
   if (input.tools?.length) {
@@ -318,14 +350,23 @@ export async function completeAnthropic(
 
 type StreamBlock =
   | { type: 'text'; text: string }
-  | { type: 'tool_use'; id: string; name: string; json: string };
+  | { type: 'tool_use'; id: string; name: string; json: string }
+  | { type: 'thinking'; thinking: string; signature: string }
+  | { type: 'redacted_thinking'; data: string };
 
 type StreamEvent = {
   type?: string;
   index?: number;
   message?: { usage?: { input_tokens?: number; output_tokens?: number } };
-  content_block?: { type?: string; id?: string; name?: string; text?: string };
-  delta?: { type?: string; text?: string; partial_json?: string; stop_reason?: string };
+  content_block?: { type?: string; id?: string; name?: string; text?: string; data?: string };
+  delta?: {
+    type?: string;
+    text?: string;
+    partial_json?: string;
+    stop_reason?: string;
+    thinking?: string;
+    signature?: string;
+  };
   usage?: { input_tokens?: number; output_tokens?: number };
   error?: { type?: string };
 };
@@ -357,6 +398,7 @@ async function streamAttempt(
   body: string,
   onTextDelta: (text: string) => void,
   emitted: { count: number },
+  onToolStart?: (name: string) => void,
 ): Promise<AttemptOutcome> {
   const controller = new AbortController();
   // Idle timeout, reset on every received chunk so long replies are not cut off.
@@ -412,6 +454,11 @@ async function streamAttempt(
             if (cb.text) emit(cb.text);
           } else if (cb?.type === 'tool_use') {
             blocks[i] = { type: 'tool_use', id: cb.id ?? '', name: cb.name ?? '', json: '' };
+            if (cb.name) onToolStart?.(cb.name);
+          } else if (cb?.type === 'thinking') {
+            blocks[i] = { type: 'thinking', thinking: '', signature: '' };
+          } else if (cb?.type === 'redacted_thinking') {
+            blocks[i] = { type: 'redacted_thinking', data: cb.data ?? '' };
           }
           break;
         }
@@ -423,6 +470,10 @@ async function streamAttempt(
             emit(d.text);
           } else if (b?.type === 'tool_use' && d?.type === 'input_json_delta') {
             b.json += d.partial_json ?? '';
+          } else if (b?.type === 'thinking') {
+            // Never emitted as tokens; kept verbatim for replay.
+            if (d?.type === 'thinking_delta') b.thinking += d.thinking ?? '';
+            else if (d?.type === 'signature_delta') b.signature += d.signature ?? '';
           }
           break;
         }
@@ -477,6 +528,10 @@ async function streamAttempt(
         content.push({ type: 'text', text: b.text });
         continue;
       }
+      if (b.type === 'thinking' || b.type === 'redacted_thinking') {
+        content.push(b);
+        continue;
+      }
       if (b.json.trim()) {
         try {
           JSON.parse(b.json);
@@ -511,7 +566,10 @@ async function streamAttempt(
  * before falling back.
  */
 export async function completeAnthropicStream(
-  input: AnthropicCallInput & { onTextDelta: (text: string) => void },
+  input: AnthropicCallInput & {
+    onTextDelta: (text: string) => void;
+    onToolStart?: (name: string) => void;
+  },
 ): Promise<ChatCompletionResult & { provider: 'anthropic'; model: string }> {
   const { model, payload } = buildRequest(input, true);
   const emitted = { count: 0 };
@@ -519,7 +577,7 @@ export async function completeAnthropicStream(
 
   const run = async () => {
     try {
-      return await streamAttempt(input.apiKey, payload, input.onTextDelta, emitted);
+      return await streamAttempt(input.apiKey, payload, input.onTextDelta, emitted, input.onToolStart);
     } catch (e) {
       if (e instanceof AnthropicError) throw new AnthropicError(e.reason, emitted.count > 0);
       throw e;

@@ -85,6 +85,8 @@ GOOGLE_CLIENT_ID = "603047692060-llk1cjf1b0f5bpdb9it5cvogk2b8haio.apps.googleuse
 #   ANTHROPIC_PLANNER_MODEL � optional, default = ANTHROPIC_MODEL
 #   LLM_PROVIDER - anthropic (default when unset; set explicitly in prod/staging) | deepseek | openai
 #   LLM_FALLBACK_PROVIDER - openai | deepseek; gateway fallback when primary is anthropic (default openai if OPENAI_API_KEY set, else deepseek)
+#   ANTHROPIC_THINKING - optional: between_tools (default) | adaptive | none (send no thinking field)
+#   ANTHROPIC_EFFORT - optional: low | medium | high (output_config.effort); unset = not sent
 #   LLM_MODEL / LLM_PLANNER_MODEL - gateway (openai/deepseek) models only, i.e. the fallback; never sent to Anthropic
 #   STRIPE_PRICE_MONTHLY — price_…
 #   STRIPE_PRICE_YEARLY — price_…

@@ -134,13 +134,14 @@ describe('POST /api/chat/stream (real token streaming)', () => {
     const events = await readEvents(res);
     const names = events.map((e) => e.event);
 
-    // Order: tokens(pre-tool) -> reset -> status(tool) -> tokens(final) -> done.
+    // Order: tokens(pre-tool) -> status(tool, sent early at tool_use start) -> reset -> tokens(final) -> done.
     const firstReset = names.indexOf('reset');
     expect(firstReset).toBeGreaterThan(names.indexOf('token'));
     const toolStatus = events.find((e) => e.event === 'status' && JSON.parse(e.data).tool === 'listPantry');
     expect(toolStatus).toBeDefined();
     expect(JSON.parse(toolStatus!.data)).toEqual({ tool: 'listPantry', message: 'Checking your pantry…' });
-    expect(events.indexOf(toolStatus!)).toBeGreaterThan(firstReset);
+    expect(events.indexOf(toolStatus!)).toBeLessThan(firstReset);
+    expect(events.filter((e) => e.event === 'status' && JSON.parse(e.data).tool === 'listPantry')).toHaveLength(1);
 
     const afterReset = events.slice(firstReset).filter((e) => e.event === 'token').map((e) => JSON.parse(e.data));
     expect(afterReset).toEqual(['Your pantry ', 'is empty.']);

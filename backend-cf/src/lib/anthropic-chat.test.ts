@@ -143,7 +143,7 @@ describe('completeChat with anthropic (default)', () => {
     expect(body.system).toBe('S');
     expect(body.max_tokens).toBe(8192);
     expect(body.temperature).toBeUndefined();
-    expect(body.thinking).toBeUndefined();
+    expect(body.thinking).toEqual({ type: 'between_tools' });
   });
 
   it('honours ANTHROPIC_MODEL / planner model / maxTokens / toolChoice', async () => {
