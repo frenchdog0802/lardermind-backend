@@ -18,7 +18,9 @@ describe('Workers AI chat deprecation guard', () => {
     expect(
       wranglerToml.match(/LLM_PLANNER_MODEL\s*=\s*"gpt-4.1-mini"/g),
     ).toHaveLength(2);
-    expect(wranglerToml.match(/LLM_PROVIDER\s*=\s*"openai"/g)).toHaveLength(2);
+    // anthropic is primary; the gpt-4.1-mini vars above now apply to the openai fallback only.
+    expect(wranglerToml.match(/^LLM_PROVIDER\s*=\s*"anthropic"/gm)).toHaveLength(2);
+    expect(wranglerToml.match(/^LLM_FALLBACK_PROVIDER\s*=\s*"openai"/gm)).toHaveLength(2);
     expect(wranglerToml.match(/OPENAI_VISION_MODEL\s*=\s*"gpt-4o"/g)).toHaveLength(2);
     expect(wranglerToml).toMatch(/CF_ACCOUNT_ID\s*=/);
     expect(wranglerToml).toMatch(/AI_GATEWAY_ID\s*=\s*"default"/);

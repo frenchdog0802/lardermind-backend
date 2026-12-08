@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { completeChat, resolveChatProvider, type LlmMessage } from './llm-chat';
+import { completeChat, resolveChatProvider, resolveGatewayProvider, type LlmMessage } from './llm-chat';
 import type { Env } from '../env';
 
 const env = {
@@ -198,5 +198,37 @@ describe('completeChat malformed provider output', () => {
     const fn = stubFetch(ok({ content: 'hi' }));
     await completeChat({ env, messages: msgs });
     expect(bodyOf(fn, 0).max_tokens).toBe(8192);
+  });
+});
+
+describe('anthropic-primary gateway fallback selection', () => {
+  const base = { ...env, OPENAI_API_KEY: 'o-key', DEEPSEEK_API_KEY: 'd-key' } as Env;
+
+  it('defaults to openai when OPENAI_API_KEY exists, else deepseek', () => {
+    expect(resolveGatewayProvider(base)).toEqual({ provider: 'openai', apiKey: 'o-key' });
+    expect(resolveGatewayProvider({ ...base, OPENAI_API_KEY: '' } as Env)).toEqual({
+      provider: 'deepseek',
+      apiKey: 'd-key',
+    });
+  });
+
+  it('honours LLM_FALLBACK_PROVIDER (case/space-insensitive) and ignores unknown values', () => {
+    expect(resolveGatewayProvider({ ...base, LLM_FALLBACK_PROVIDER: ' DeepSeek ' } as Env).provider).toBe('deepseek');
+    expect(resolveGatewayProvider({ ...base, LLM_FALLBACK_PROVIDER: 'openai' } as Env).provider).toBe('openai');
+    expect(resolveGatewayProvider({ ...base, LLM_FALLBACK_PROVIDER: 'bogus' } as Env).provider).toBe('openai');
+  });
+
+  it('explicit LLM_PROVIDER ignores LLM_FALLBACK_PROVIDER', () => {
+    const e = { ...base, LLM_FALLBACK_PROVIDER: 'openai' } as Env;
+    expect(resolveGatewayProvider({ ...e, LLM_PROVIDER: 'deepseek' } as Env).provider).toBe('deepseek');
+    expect(resolveGatewayProvider({ ...e, LLM_PROVIDER: 'openai', LLM_FALLBACK_PROVIDER: 'deepseek' } as Env).provider).toBe('openai');
+  });
+
+  it('openai fallback without OPENAI_API_KEY degrades to deepseek', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(
+      resolveGatewayProvider({ ...base, OPENAI_API_KEY: '', LLM_FALLBACK_PROVIDER: 'openai' } as Env).provider,
+    ).toBe('deepseek');
+    warn.mockRestore();
   });
 });

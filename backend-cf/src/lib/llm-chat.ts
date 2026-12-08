@@ -111,21 +111,30 @@ export function requestedChatProvider(env: Env): ChatProvider {
 }
 
 /**
- * Gateway (OpenAI-compatible) provider: `openai` only when requested, otherwise
- * deepseek (also the fallback target when anthropic is the requested provider).
+ * Gateway (OpenAI-compatible) provider. When `LLM_PROVIDER` is explicitly
+ * openai/deepseek that provider is used. When anthropic is primary, the
+ * fallback is `LLM_FALLBACK_PROVIDER` (openai|deepseek), defaulting to openai
+ * if OPENAI_API_KEY exists, else deepseek.
  * If openai is requested but OPENAI_API_KEY is missing while DEEPSEEK_API_KEY
  * exists, fall back to deepseek (warning logged, never key values).
  */
 export function resolveGatewayProvider(
   env: Env,
 ): { provider: 'openai' | 'deepseek'; apiKey: string } {
-  const requested = requestedChatProvider(env) === 'openai' ? 'openai' : 'deepseek';
   const openaiKey = (env.OPENAI_API_KEY || '').trim();
   const deepseekKey = (env.DEEPSEEK_API_KEY || '').trim();
+  const primary = requestedChatProvider(env);
+  let requested: 'openai' | 'deepseek';
+  if (primary !== 'anthropic') {
+    requested = primary;
+  } else {
+    const fb = (env.LLM_FALLBACK_PROVIDER || '').trim().toLowerCase();
+    requested = fb === 'openai' || fb === 'deepseek' ? fb : openaiKey ? 'openai' : 'deepseek';
+  }
   if (requested === 'openai') {
     if (openaiKey) return { provider: 'openai', apiKey: openaiKey };
     if (deepseekKey) {
-      console.warn('llm: LLM_PROVIDER=openai but OPENAI_API_KEY missing; falling back to deepseek');
+      console.warn('llm: openai selected but OPENAI_API_KEY missing; falling back to deepseek');
       return { provider: 'deepseek', apiKey: deepseekKey };
     }
     return { provider: 'openai', apiKey: '' };

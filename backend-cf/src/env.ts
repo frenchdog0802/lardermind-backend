@@ -32,6 +32,8 @@ export type Env = {
   ANTHROPIC_PLANNER_MODEL?: string;
   /** Chat provider: "anthropic" | "deepseek" | "openai" (default anthropic). */
   LLM_PROVIDER?: string;
+  /** Gateway fallback when primary is anthropic: "openai" | "deepseek" (default openai if OPENAI_API_KEY set, else deepseek). */
+  LLM_FALLBACK_PROVIDER?: string;
   /** Chat model id (non-thinking) for the deepseek/openai path only; never sent to Anthropic. */
   LLM_MODEL?: string;
   /** DeepSeek planner model id for meal-plan turns (thinking enabled). */
