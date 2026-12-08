@@ -77,6 +77,9 @@ GOOGLE_CLIENT_ID = "603047692060-llk1cjf1b0f5bpdb9it5cvogk2b8haio.apps.googleuse
 #   STRIPE_WEBHOOK_SECRET — whsec_…
 #   RESEND_API_KEY — re_… (password reset email; mail logs + no-ops when unset)
 # Vars (also via wrangler.toml [vars] or .dev.vars):
+#   ANTHROPIC_MODEL � optional, default claude-opus-5-5 (not set in [vars]; change with one var)
+#   ANTHROPIC_PLANNER_MODEL � optional, default = ANTHROPIC_MODEL
+#   LLM_PROVIDER � anthropic (default when unset) | deepseek | openai; LLM_MODEL applies to deepseek/openai only
 #   STRIPE_PRICE_MONTHLY — price_…
 #   STRIPE_PRICE_YEARLY — price_…
 #   GOOGLE_IOS_CLIENT_ID — iOS OAuth client id (<n>-<hash>.apps.googleusercontent.com); extra Google ID token
@@ -91,3 +94,4 @@ GOOGLE_CLIENT_ID = "603047692060-llk1cjf1b0f5bpdb9it5cvogk2b8haio.apps.googleuse
 #   npx wrangler secret put OPENAI_API_KEY --env staging
 #   npx wrangler secret put STRIPE_SECRET_KEY --env staging   # use sk_test_…
 #   npx wrangler secret put STRIPE_WEBHOOK_SECRET --env staging
+#   npx wrangler secret put ANTHROPIC_API_KEY --env staging

@@ -106,7 +106,8 @@ describe('openai provider', () => {
   } as Env;
 
   it('selects provider with default deepseek and missing-key fallback', () => {
-    expect(resolveChatProvider(env).provider).toBe('deepseek');
+    expect(resolveChatProvider(env).provider).toBe('anthropic');
+    expect(resolveChatProvider({ ...env, LLM_PROVIDER: 'deepseek' } as Env).provider).toBe('deepseek');
     expect(resolveChatProvider(oenv)).toEqual({ provider: 'openai', apiKey: 'ok-key' });
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     expect(resolveChatProvider({ ...oenv, OPENAI_API_KEY: '' } as Env).provider).toBe('deepseek');

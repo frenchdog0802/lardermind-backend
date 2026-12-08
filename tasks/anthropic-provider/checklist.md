@@ -1,0 +1,4 @@
+- [x] 1 config
+- [x] 2 anthropic-chat
+- [x] 3 wiring/fallback/logging
+- [x] 4 tests + typecheck

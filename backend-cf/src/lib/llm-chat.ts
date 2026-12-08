@@ -7,6 +7,7 @@ import {
   resolveLlmModel,
   resolvePlannerModel,
 } from './ai-gateway';
+import { AnthropicError, completeAnthropic } from './anthropic-chat';
 import { CHAT_REPLY_FAILED_MESSAGE } from './safe-error';
 
 export type LlmMessage = {
@@ -50,6 +51,9 @@ export type ChatCompletionResult = {
   content: string;
   toolCalls: ParsedToolCall[];
   rawAssistantMessage: LlmMessage;
+  /** Which provider/model produced the reply (observability). */
+  provider?: ChatProvider;
+  model?: string;
 };
 
 const DEFAULT_CHAT_MAX_TOKENS = 8192;
@@ -98,18 +102,24 @@ function stripReasoning(messages: LlmMessage[]): LlmMessage[] {
   });
 }
 
-export type ChatProvider = 'openai' | 'deepseek';
+export type ChatProvider = 'anthropic' | 'openai' | 'deepseek';
+
+/** Requested provider from `LLM_PROVIDER`; unset/unknown => anthropic. */
+export function requestedChatProvider(env: Env): ChatProvider {
+  const v = (env.LLM_PROVIDER || '').trim().toLowerCase();
+  return v === 'openai' || v === 'deepseek' ? v : 'anthropic';
+}
 
 /**
- * Pick the chat provider from `LLM_PROVIDER` (default deepseek). If openai is
- * requested but OPENAI_API_KEY is missing while DEEPSEEK_API_KEY exists, fall back
- * to deepseek (warning logged, never key values).
+ * Gateway (OpenAI-compatible) provider: `openai` only when requested, otherwise
+ * deepseek (also the fallback target when anthropic is the requested provider).
+ * If openai is requested but OPENAI_API_KEY is missing while DEEPSEEK_API_KEY
+ * exists, fall back to deepseek (warning logged, never key values).
  */
-export function resolveChatProvider(
+export function resolveGatewayProvider(
   env: Env,
-): { provider: ChatProvider; apiKey: string } {
-  const requested: ChatProvider =
-    (env.LLM_PROVIDER || '').trim().toLowerCase() === 'openai' ? 'openai' : 'deepseek';
+): { provider: 'openai' | 'deepseek'; apiKey: string } {
+  const requested = requestedChatProvider(env) === 'openai' ? 'openai' : 'deepseek';
   const openaiKey = (env.OPENAI_API_KEY || '').trim();
   const deepseekKey = (env.DEEPSEEK_API_KEY || '').trim();
   if (requested === 'openai') {
@@ -123,7 +133,16 @@ export function resolveChatProvider(
   return { provider: 'deepseek', apiKey: deepseekKey };
 }
 
+/** Primary provider + key: anthropic by default, else the gateway provider. */
+export function resolveChatProvider(env: Env): { provider: ChatProvider; apiKey: string } {
+  if (requestedChatProvider(env) === 'anthropic') {
+    return { provider: 'anthropic', apiKey: (env.ANTHROPIC_API_KEY || '').trim() };
+  }
+  return resolveGatewayProvider(env);
+}
+
 type CompletionJson = {
+  usage?: { prompt_tokens?: number; completion_tokens?: number };
   choices?: Array<{ message?: Record<string, unknown>; finish_reason?: string }>;
 };
 
@@ -173,7 +192,7 @@ async function readCompletionJson(
   throw new Error(CHAT_REPLY_FAILED_MESSAGE);
 }
 
-export async function completeChat(input: {
+type CompleteChatInput = {
   env: Env;
   messages: LlmMessage[];
   tools?: LlmToolDefinition[];
@@ -183,9 +202,34 @@ export async function completeChat(input: {
   maxTokens?: number;
   /** Model profile; defaults to `chat`. */
   profile?: LlmProfile;
-}): Promise<ChatCompletionResult> {
+};
+
+/**
+ * Chat completion. Anthropic is the default provider; when it is unconfigured or
+ * fails for any reason we log the reason (no keys/content) and fall back to the
+ * DeepSeek/OpenAI gateway path.
+ */
+export async function completeChat(input: CompleteChatInput): Promise<ChatCompletionResult> {
+  if (requestedChatProvider(input.env) === 'anthropic') {
+    const apiKey = (input.env.ANTHROPIC_API_KEY || '').trim();
+    if (!apiKey) {
+      console.warn('llm: ANTHROPIC_API_KEY missing; falling back to gateway provider');
+    } else {
+      try {
+        return await completeAnthropic({ ...input, apiKey });
+      } catch (e) {
+        const reason = e instanceof AnthropicError ? e.reason : 'error';
+        console.warn(`llm: anthropic failed (${reason}); falling back to gateway provider`);
+      }
+    }
+  }
+  return completeViaGateway(input);
+}
+
+async function completeViaGateway(input: CompleteChatInput): Promise<ChatCompletionResult> {
+  const started = Date.now();
   const gateway = resolveAiGatewayConfig(input.env);
-  const { provider, apiKey } = resolveChatProvider(input.env);
+  const { provider, apiKey } = resolveGatewayProvider(input.env);
   if (!isAiGatewayAuthenticated(input.env) || !apiKey || !gateway) {
     throw new Error('Chat is not configured');
   }
@@ -224,6 +268,7 @@ export async function completeChat(input: {
 
   const profile = input.profile ?? 'chat';
   let response: Response;
+  let usedProfile: LlmProfile = profile;
   if (provider === 'openai') {
     // OpenAI rejects unknown message fields (reasoning_content) and has no thinking mode.
     const msgs = stripReasoning(input.messages);
@@ -233,6 +278,7 @@ export async function completeChat(input: {
       response = new Response(null, { status: 599 });
     }
     if (!response.ok && profile === 'planner') {
+      usedProfile = 'chat';
       response = await send('chat', msgs);
     }
   } else if (profile === 'planner') {
@@ -244,6 +290,7 @@ export async function completeChat(input: {
       response = new Response(null, { status: 599 });
     }
     if (!response.ok) {
+      usedProfile = 'chat';
       response = await send('chat', stripReasoning(input.messages));
     }
   } else {
@@ -280,5 +327,12 @@ export async function completeChat(input: {
     }));
   }
 
-  return { content, toolCalls, rawAssistantMessage };
+  const model =
+    usedProfile === 'planner'
+      ? resolvePlannerModel(input.env)
+      : resolveLlmModel(input.env);
+  console.log(
+    `llm: provider=${provider} model=${model} latencyMs=${Date.now() - started} inTokens=${json.usage?.prompt_tokens ?? '?'} outTokens=${json.usage?.completion_tokens ?? '?'}`,
+  );
+  return { content, toolCalls, rawAssistantMessage, provider, model };
 }

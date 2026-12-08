@@ -24,9 +24,15 @@ export type Env = {
   CF_AIG_TOKEN?: string;
   /** DeepSeek API key (Bearer to AI Gateway deepseek provider). */
   DEEPSEEK_API_KEY?: string;
-  /** Chat provider: "openai" | "deepseek" (default deepseek). */
+  /** Anthropic API key (secret). Empty => chat falls back to the DeepSeek/OpenAI gateway path. */
+  ANTHROPIC_API_KEY?: string;
+  /** Anthropic chat model (default claude-opus-5-5). */
+  ANTHROPIC_MODEL?: string;
+  /** Anthropic planner model (default = ANTHROPIC_MODEL). */
+  ANTHROPIC_PLANNER_MODEL?: string;
+  /** Chat provider: "anthropic" | "deepseek" | "openai" (default anthropic). */
   LLM_PROVIDER?: string;
-  /** Chat model id (non-thinking). */
+  /** Chat model id (non-thinking) for the deepseek/openai path only; never sent to Anthropic. */
   LLM_MODEL?: string;
   /** DeepSeek planner model id for meal-plan turns (thinking enabled). */
   LLM_PLANNER_MODEL?: string;

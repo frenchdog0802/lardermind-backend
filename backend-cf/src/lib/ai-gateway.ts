@@ -3,6 +3,7 @@ import type { Env } from '../env';
 export const DEFAULT_AI_GATEWAY_ID = 'default';
 export const DEFAULT_LLM_MODEL = 'deepseek-flash';
 export const DEFAULT_PLANNER_MODEL = 'deepseek-v4-pro';
+export const DEFAULT_ANTHROPIC_MODEL = 'claude-opus-5-5';
 export const DEFAULT_VISION_MODEL = 'gpt-4o';
 export const DEFAULT_VISION_TIMEOUT_MS = 60_000;
 
@@ -68,6 +69,15 @@ export function resolveLlmModel(env: Env): string {
 
 export function resolvePlannerModel(env: Env): string {
   return (env.LLM_PLANNER_MODEL || '').trim() || DEFAULT_PLANNER_MODEL;
+}
+
+/** Anthropic chat model. Never falls back to LLM_MODEL (that is the deepseek/openai id). */
+export function resolveAnthropicModel(env: Env): string {
+  return (env.ANTHROPIC_MODEL || '').trim() || DEFAULT_ANTHROPIC_MODEL;
+}
+
+export function resolveAnthropicPlannerModel(env: Env): string {
+  return (env.ANTHROPIC_PLANNER_MODEL || '').trim() || resolveAnthropicModel(env);
 }
 
 export function resolveVisionModel(env: Env): string {
