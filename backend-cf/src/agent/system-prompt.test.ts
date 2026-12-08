@@ -177,6 +177,12 @@ describe('buildCookingAssistantSystemPrompt', () => {
     expect(p).toMatch(/Never invent stock without approval|Never invent pantry/i);
   });
 
+  it('does not require pantry items before planning; builds a shopping list instead', () => {
+    const p = prompt();
+    expect(p).toMatch(/do NOT refuse and do NOT ask the user to add ingredients first/);
+    expect(p).toMatch(/Empty pantry never blocks planning/);
+  });
+
   it('documents define_unit card and re-suggest after conversion', () => {
     const p = prompt();
     expect(p).toMatch(/define_unit/);
