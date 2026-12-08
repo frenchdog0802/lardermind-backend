@@ -205,6 +205,16 @@ describe('buildCookingAssistantSystemPrompt', () => {
     expect(p).toMatch(/never write phrases like "0 recipes missing/i);
   });
 
+  it('guests get a text-only plan on signup_required; round-3 wording restored', () => {
+    const p = prompt();
+    expect(p).toMatch(/signup_required/);
+    expect(p).toMatch(/inline shopping list/i);
+    expect(p).toMatch(/signing up saves it/i);
+    expect(p).toMatch(/beef-mince lunches/);
+    expect(p).toMatch(/simple budget/);
+    expect(p).toMatch(/generalSuggestions/);
+  });
+
   it('is clearly shorter than the previous ~13 KB prompt', () => {
     expect(new TextEncoder().encode(prompt()).length).toBeLessThan(12_000);
   });

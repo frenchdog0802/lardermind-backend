@@ -76,7 +76,7 @@ export const COOKING_TOOLS: LlmToolDefinition[] = [
     function: {
       name: 'suggestMealsFromPantry',
       description:
-        'Suggest saved recipes that match pantry ingredients. Each suggestion has cookStatus (cookable | conditionally_cookable | uncookable), missingMains, conditionalSeasonings. actions with action_required define_unit mean a unit card is shown to the user; call this tool again after they define the conversion. An empty or no-match result is NOT a dead end: when the pantry is empty, plan and suggest meals from preferences/defaults and build a shopping list instead of asking the user to add ingredients.',
+        'Suggest saved recipes that match pantry ingredients. Each suggestion has cookStatus (cookable | conditionally_cookable | uncookable), missingMains, conditionalSeasonings. actions with action_required define_unit mean a unit card is shown to the user; call this tool again after they define the conversion. When the pantry is empty or nothing overlaps, it returns the user saved recipes (preference-filtered) as general suggestions (generalSuggestion: true, cookStatus uncookable, all ingredients in missingIngredients); with no saved recipes it returns an empty list plus a hint. Neither is a dead end: build a shopping list from them or from dishes you propose, instead of asking the user to add ingredients.',
       parameters: { type: 'object', properties: {}, additionalProperties: false },
     },
   },

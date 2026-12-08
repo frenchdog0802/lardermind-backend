@@ -684,3 +684,116 @@ describe('suggestMealsFromPantry conditional seasonings (A1–A3)', () => {
     expect(body.actions ?? []).toHaveLength(0);
   });
 });
+
+describe('suggestMealsFromPantry general-suggestion fallback', () => {
+  const recipe = (id: string, name: string): RecipeRow => ({
+    id,
+    user_id: 'u1',
+    meal_name: name,
+    instructions: 'cook',
+    image_url: null,
+    image_public_id: null,
+    folder_id: null,
+    created_at: 1,
+    updated_at: 1,
+  });
+  const ing = (
+    id: string,
+    recipeId: string,
+    name: string,
+    order = 0,
+  ): IngRow => ({
+    id,
+    recipe_id: recipeId,
+    name,
+    quantity: '1',
+    unit: 'pcs',
+    ingredient_id: null,
+    sort_order: order,
+  });
+  const pantryItem = (name: string): PantryItemRow => ({
+    id: `p-${name}`,
+    user_id: 'u1',
+    name,
+    quantity: '2',
+    unit: 'pcs',
+    notes: null,
+    ingredient_id: null,
+    created_at: 1,
+    updated_at: 1,
+  });
+  type Body = {
+    suggestions: Array<{
+      id: string;
+      cookStatus: string;
+      cookable: boolean;
+      generalSuggestion?: boolean;
+      missingIngredients: string[];
+    }>;
+    generalSuggestions?: boolean;
+    hint?: string;
+  };
+  const run = async (db: ReturnType<typeof createSuggestMockDb>) =>
+    JSON.parse(
+      (await executeTool(db, 'u1', 'suggestMealsFromPantry', {})).content,
+    ) as Body;
+
+  it('empty pantry returns saved recipes as general suggestions', async () => {
+    const body = await run(
+      createSuggestMockDb({
+        pantry: [],
+        recipes: [recipe('r1', 'Egg fried rice')],
+        ingredients: [ing('i1', 'r1', 'egg'), ing('i2', 'r1', 'rice', 1)],
+      }),
+    );
+    expect(body.generalSuggestions).toBe(true);
+    expect(body.suggestions).toHaveLength(1);
+    expect(body.suggestions[0]).toMatchObject({
+      id: 'r1',
+      cookStatus: 'uncookable',
+      cookable: false,
+      generalSuggestion: true,
+      missingIngredients: ['egg', 'rice'],
+    });
+  });
+
+  it('non-overlapping pantry returns general suggestions, honoring allergies', async () => {
+    const prefs = defaultPrefs('u1');
+    prefs.allergies_json = JSON.stringify(['peanut']);
+    const body = await run(
+      createSuggestMockDb({
+        pantry: [pantryItem('milk')],
+        preferences: prefs,
+        recipes: [recipe('r1', 'Egg fried rice'), recipe('r2', 'Peanut noodles')],
+        ingredients: [
+          ing('i1', 'r1', 'egg'),
+          ing('i2', 'r2', 'peanut butter'),
+        ],
+      }),
+    );
+    expect(body.suggestions.map((s) => s.id)).toEqual(['r1']);
+    expect(body.suggestions[0]?.generalSuggestion).toBe(true);
+  });
+
+  it('no saved recipes returns an empty list plus a hint', async () => {
+    const body = await run(
+      createSuggestMockDb({ pantry: [], recipes: [], ingredients: [] }),
+    );
+    expect(body.suggestions).toEqual([]);
+    expect(body.hint).toMatch(/addItemsToShoppingList/);
+  });
+
+  it('matching pantry keeps pantry-first ranking with no general entries', async () => {
+    const body = await run(
+      createSuggestMockDb({
+        pantry: [pantryItem('egg')],
+        recipes: [recipe('r1', 'Omelette'), recipe('r2', 'Salad')],
+        ingredients: [ing('i1', 'r1', 'egg'), ing('i2', 'r2', 'lettuce')],
+      }),
+    );
+    expect(body.suggestions.map((s) => s.id)).toEqual(['r1']);
+    expect(body.suggestions[0]?.generalSuggestion).toBeUndefined();
+    expect(body.generalSuggestions).toBeUndefined();
+    expect(body.hint).toBeUndefined();
+  });
+});

@@ -499,6 +499,20 @@ export function ingredientInputsFromArgs(
   return out;
 }
 
+/** True when no ingredient hits an allergy/dislike term (or meat, if meat-free diet). */
+function fitsPreferences(
+  names: string[],
+  avoidTerms: string[],
+  meatFree: boolean,
+): boolean {
+  const meat = /beef|pork|chicken|lamb|bacon|ham|fish|shrimp|牛|豬|猪|雞|鸡|羊|魚|鱼|蝦|虾|肉|排骨/i;
+  return names.every((name) => {
+    const n = normalizeName(name);
+    if (avoidTerms.some((t) => n.includes(t))) return false;
+    return !(meatFree && meat.test(n));
+  });
+}
+
 async function suggestMealsFromPantry(
   db: D1Database,
   userId: string,
@@ -517,6 +531,19 @@ async function suggestMealsFromPantry(
   const defineUnitActions = new Map<string, DefineUnitAction>();
 
   const recipes = await listRecipes(db, userId);
+  const prefsDto = toPreferencesDto(prefs);
+  const avoidTerms = [...prefsDto.allergies, ...prefsDto.dislikes]
+    .map((t) => normalizeName(String(t)))
+    .filter(Boolean);
+  const dietText = prefsDto.dietaryRestrictions
+    .join(' ')
+    .toLowerCase();
+  const meatFree = /vegetarian|vegan|素/.test(dietText);
+  /** Saved recipes with no pantry overlap, offered only if nothing else matches. */
+  const general: Array<{
+    recipe: ReturnType<typeof toRecipeDto>;
+    missing: string[];
+  }> = [];
   const scored: Array<{
     recipe: ReturnType<typeof toRecipeDto>;
     score: number;
@@ -566,7 +593,12 @@ async function suggestMealsFromPantry(
     }
     if (matched.length === 0 && missing.length === ingredients.length) {
       // no pantry overlap at all — skip unless recipe has no ingredients
-      if (ingredients.length > 0) continue;
+      if (ingredients.length > 0) {
+        if (fitsPreferences(ingredients.map((i) => i.name), avoidTerms, meatFree)) {
+          general.push({ recipe: toRecipeDto(row, ingredients), missing });
+        }
+        continue;
+      }
     }
     const cookStatus =
       ingredients.length === 0
@@ -587,7 +619,15 @@ async function suggestMealsFromPantry(
       ingredients.length === 0
         ? 0
         : Math.round((matched.length / ingredients.length) * 100);
-    if (matched.length === 0 && !cookable) continue;
+    if (matched.length === 0 && !cookable) {
+      if (
+        ingredients.length > 0 &&
+        fitsPreferences(ingredients.map((i) => i.name), avoidTerms, meatFree)
+      ) {
+        general.push({ recipe: toRecipeDto(row, ingredients), missing });
+      }
+      continue;
+    }
     scored.push({
       recipe: toRecipeDto(row, ingredients),
       score,
@@ -602,7 +642,7 @@ async function suggestMealsFromPantry(
   }
 
   scored.sort((a, b) => b.score - a.score);
-  const suggestions = scored.slice(0, 8).map((s) => ({
+  const pantrySuggestions = scored.slice(0, 8).map((s) => ({
     id: s.recipe.id,
     meal_name: s.recipe.meal_name,
     score: s.score,
@@ -617,6 +657,29 @@ async function suggestMealsFromPantry(
     cookable: s.cookable,
     image: s.recipe.image,
   }));
+  // Fallback only when pantry-first ranking found nothing (empty / no overlap).
+  const useGeneral = pantrySuggestions.length === 0 && general.length > 0;
+  const suggestions = useGeneral
+    ? general.slice(0, 8).map((g) => ({
+        id: g.recipe.id,
+        meal_name: g.recipe.meal_name,
+        score: 0,
+        matchScore: 0,
+        matchedIngredients: [] as string[],
+        missingIngredients: g.missing,
+        missingMains: missingMains(g.missing),
+        cookStatus: 'uncookable' as const,
+        cookable: false,
+        generalSuggestion: true,
+        image: g.recipe.image,
+      }))
+    : pantrySuggestions;
+  const hint =
+    pantrySuggestions.length === 0 && general.length === 0
+      ? 'No saved recipes fit. Propose dishes yourself (honoring preferences) and add their ingredients with addItemsToShoppingList.'
+      : useGeneral
+        ? 'No pantry match: these are general suggestions from saved recipes; every ingredient is missing, so build the shopping list from missingIngredients.'
+        : undefined;
 
   const actions = [...defineUnitActions.values()].slice(
     0,
@@ -633,6 +696,8 @@ async function suggestMealsFromPantry(
         (s) => s.cookStatus === 'conditionally_cookable',
       ).length,
       assumeBasicSeasonings,
+      ...(useGeneral ? { generalSuggestions: true } : {}),
+      ...(hint ? { hint } : {}),
       ...(actions.length > 0 ? { actions } : {}),
     }),
     cardType,
