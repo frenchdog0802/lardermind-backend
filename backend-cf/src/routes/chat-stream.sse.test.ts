@@ -120,11 +120,12 @@ describe('POST /api/chat/stream (real token streaming)', () => {
     const done = JSON.parse(events[doneIdx]!.data) as Record<string, unknown>;
     expect(Object.keys(done).sort()).toEqual(['data', 'message', 'type']);
     expect(done).toEqual({ type: 'text', message: 'Hello there, chef!', data: {} });
+    expect(tokens.join('')).toBe(done.message as string);
   });
 
-  it('tool round: pre-tool text is reset, status is sent, final text streams, done holds only the final reply', async () => {
+  it('tool round: pre-tool text is kept (no reset), separator streamed, done + history start with it', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => {});
-    const { post } = setup();
+    const { post, sqlite } = setup();
     const { bodies } = mockAnthropic([
       streamed(text(0, ['Let me check ', 'your pantry.']), tool(1, 'tu_1', 'listPantry', '{}'), end('tool_use')),
       streamed(text(0, ['Your pantry ', 'is empty.']), end('end_turn')),
@@ -134,33 +135,60 @@ describe('POST /api/chat/stream (real token streaming)', () => {
     const events = await readEvents(res);
     const names = events.map((e) => e.event);
 
-    // Order: tokens(pre-tool) -> status(tool, sent early at tool_use start) -> reset -> tokens(final) -> done.
-    const firstReset = names.indexOf('reset');
-    expect(firstReset).toBeGreaterThan(names.indexOf('token'));
+    expect(names).not.toContain('reset');
     const toolStatus = events.find((e) => e.event === 'status' && JSON.parse(e.data).tool === 'listPantry');
-    expect(toolStatus).toBeDefined();
     expect(JSON.parse(toolStatus!.data)).toEqual({ tool: 'listPantry', message: 'Checking your pantry…' });
-    expect(events.indexOf(toolStatus!)).toBeLessThan(firstReset);
     expect(events.filter((e) => e.event === 'status' && JSON.parse(e.data).tool === 'listPantry')).toHaveLength(1);
 
-    const afterReset = events.slice(firstReset).filter((e) => e.event === 'token').map((e) => JSON.parse(e.data));
-    expect(afterReset).toEqual(['Your pantry ', 'is empty.']);
+    const tokens = events.filter((e) => e.event === 'token').map((e) => JSON.parse(e.data) as string);
+    expect(tokens).toEqual(['Let me check ', 'your pantry.', '\n\n', 'Your pantry ', 'is empty.']);
 
-    // A legacy client that ignores reset/status and just appends tokens still ends on the
-    // right text because it replaces the buffer with done.message.
     const done = JSON.parse(events.find((e) => e.event === 'done')!.data) as { message: string; type: string };
-    expect(done.message).toBe('Your pantry is empty.');
+    expect(done.message).toBe('Let me check your pantry.\n\nYour pantry is empty.');
+    expect(done.message).toBe(tokens.join(''));
     expect(names.indexOf('done')).toBeGreaterThan(names.lastIndexOf('token'));
 
-    // The tool_result round trip reached the second model call.
+    const rows = sqlite
+      .prepare(`SELECT content FROM ai_messages WHERE role = 'assistant'`)
+      .all() as Array<{ content: string }>;
+    expect(rows.map((r) => r.content)).toEqual([done.message]);
+
     const second = bodies.filter((b) => b.stream)[1]!;
     const msgs = second.messages as Array<{ role: string; content: Array<{ type: string; tool_use_id?: string }> }>;
     expect(msgs.at(-1)!.content[0]).toMatchObject({ type: 'tool_result', tool_use_id: 'tu_1' });
   });
 
-  it('mutating tool: reset + status, then interrupt (no done), tokens before it are discarded', async () => {
+  it('replays the captured plan sequence: pre-tool text + 3 tools + long final, no reset, nothing lost', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => {});
-    const { post } = setup();
+    const { post, sqlite } = setup();
+    const pre = "I'll check your preferences, pantry, and saved recipes first...";
+    const final = 'Here is your plan. '.repeat(60).trim();
+    mockAnthropic([
+      streamed(
+        text(0, [pre.slice(0, 20), pre.slice(20, 40), pre.slice(40)]),
+        tool(1, 'tu_a', 'getPreferences', '{}'),
+        tool(2, 'tu_b', 'listPantry', '{}'),
+        tool(3, 'tu_c', 'listMyRecipes', '{}'),
+        end('tool_use'),
+      ),
+      streamed(text(0, final.match(/.{1,30}/g)!), end('end_turn')),
+    ]);
+    const res = await post('/api/chat/stream', { message: 'make me a meal plan for the week' }, 'text/event-stream');
+    const events = await readEvents(res);
+    const names = events.map((e) => e.event);
+    expect(names).not.toContain('reset');
+    const tokens = events.filter((e) => e.event === 'token').map((e) => JSON.parse(e.data) as string);
+    expect(tokens.filter((t) => t === '\n\n')).toHaveLength(1);
+    const done = JSON.parse(events.find((e) => e.event === 'done')!.data) as { message: string };
+    expect(done.message.startsWith(pre)).toBe(true);
+    expect(done.message).toBe(`${pre}\n\n${final}`);
+    const row = sqlite.prepare(`SELECT content FROM ai_messages WHERE role = 'assistant'`).get() as { content: string };
+    expect(row.content).toBe(done.message);
+  });
+
+  it('mutating tool: status then interrupt (no reset, no done); interrupt message keeps the pre-tool text', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const { post, sqlite } = setup();
     mockAnthropic([
       streamed(
         text(0, ['Sure, adding eggs.']),
@@ -173,8 +201,7 @@ describe('POST /api/chat/stream (real token streaming)', () => {
     const names = events.map((e) => e.event);
     expect(names).toContain('interrupt');
     expect(names).not.toContain('done');
-    expect(names.indexOf('reset')).toBeGreaterThan(names.indexOf('token'));
-    expect(names.indexOf('reset')).toBeLessThan(names.indexOf('interrupt'));
+    expect(names).not.toContain('reset');
     expect(JSON.parse(events.find((e) => e.event === 'status' && e.data.includes('shopping'))!.data)).toEqual({
       tool: 'addItemsToShoppingList',
       message: 'Adding to shopping list…',
@@ -186,6 +213,9 @@ describe('POST /api/chat/stream (real token streaming)', () => {
     };
     expect(interrupt.type).toBe('interrupt');
     expect(interrupt.data.pendingTools).toHaveLength(1);
+    expect(interrupt.message.startsWith('Sure, adding eggs.')).toBe(true);
+    const row = sqlite.prepare(`SELECT content FROM ai_messages WHERE role = 'assistant'`).get() as { content: string };
+    expect(row.content).toBe(interrupt.message);
   });
 
   it('localizes status text to the reply language', async () => {

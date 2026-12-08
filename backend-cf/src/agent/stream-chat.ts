@@ -31,12 +31,13 @@ function chunkText(text: string, size = 24): string[] {
 
 /**
  * SSE contract (backward compatible; clients ignore events they do not know):
- *   session, status {tool?,message}, token "<text>", reset {} (NEW, optional),
+ *   session, status {tool?,message}, token "<text>", reset {} (legacy, no longer sent),
  *   session_title, interrupt, done, error.
  * `token` events are a live preview. `done` / `interrupt` carry the authoritative final
- * message and always replace whatever was streamed. `reset` tells newer clients that the
- * text streamed so far is not part of the final message (text before tool calls, a
- * discarded draft, or a failed provider stream) so it can be cleared early.
+ * message; it always starts with the text already streamed (streamed text is never
+ * discarded, rounds are joined with a "
+
+" token), so clients can show it as-is.
  */
 export function streamCookingChat(env: Env, input: StreamChatInput): Response {
   const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
@@ -54,7 +55,7 @@ export function streamCookingChat(env: Env, input: StreamChatInput): Response {
     return chain;
   };
 
-  // Text streamed since the last reset, to know whether the final reply was already shown.
+  // Text streamed so far, to know whether the final reply was already shown.
   let streamedText = '';
 
   const run = (async () => {
@@ -81,10 +82,6 @@ export function streamCookingChat(env: Env, input: StreamChatInput): Response {
           onTextDelta: (text) => {
             streamedText += text;
             void writeEvent('token', JSON.stringify(text));
-          },
-          onReset: () => {
-            streamedText = '';
-            void writeEvent('reset', '{}');
           },
           onStatus: (status) => {
             void writeEvent('status', JSON.stringify(status));

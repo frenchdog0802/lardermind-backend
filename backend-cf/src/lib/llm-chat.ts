@@ -231,7 +231,7 @@ type CompleteChatInput = {
    * final text as one delta. When omitted the call is non-streaming, as before.
    */
   onTextDelta?: (text: string) => void;
-  /** Called when text already passed to onTextDelta must be discarded (stream failed mid-way). */
+  /** Called when the stream failed mid-way after text was emitted: that text is KEPT; the fallback text that follows is a new segment. */
   onTextReset?: () => void;
   /** Anthropic streaming: a tool_use block started (name known, input still generating). */
   onToolStart?: (name: string) => void;

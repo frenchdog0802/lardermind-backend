@@ -114,7 +114,7 @@ export type CompleteChatFn = (input: {
 export type AgentStreamHooks = {
   /** Text of the model call currently in flight. */
   onTextDelta?: (text: string) => void;
-  /** Everything streamed so far is NOT part of the final message; discard it. */
+  /** @deprecated No longer called: streamed text is kept, never discarded. */
   onReset?: () => void;
   /** Friendly progress text while tools run. */
   onStatus?: (status: { tool: string; message: string }) => void;
@@ -331,7 +331,68 @@ async function finalizeText(
   };
 }
 
+/**
+ * Streaming turns only: make the authoritative final message start with the text that
+ * was already streamed to the user (so nothing the user watched appear can vanish and
+ * the persisted history matches what was shown).
+ */
+export function mergeStreamedText(streamed: string, finalText: string): string {
+  const prefix = streamed.trim();
+  if (!prefix) return finalText;
+  if (finalText.trim().startsWith(prefix)) return finalText;
+  // The final text is the last streamed segment (earlier segments precede it): the
+  // streamed text already is the complete message.
+  const tail = finalText.trim();
+  if (tail && prefix.endsWith(tail)) return prefix;
+  return `${prefix}\n\n${finalText}`;
+}
+
 async function runToolLoop(
+  env: Env,
+  db: D1Database,
+  userId: string,
+  sessionId: string,
+  messages: LlmMessage[],
+  complete: CompleteChatFn,
+  execute: ExecuteToolFn,
+  originalUserMessage: string,
+  options: Parameters<typeof runToolLoopInner>[8] = {},
+): Promise<AgentTurnResult> {
+  const hooks = options.stream;
+  if (!hooks?.onTextDelta) {
+    return runToolLoopInner(
+      env, db, userId, sessionId, messages, complete, execute, originalUserMessage, options,
+    );
+  }
+  // Every token the client saw (including separator tokens between model rounds).
+  let streamed = '';
+  const wrapped: AgentStreamHooks = {
+    ...hooks,
+    onTextDelta: (text) => {
+      streamed += text;
+      hooks.onTextDelta?.(text);
+    },
+  };
+  const turn = await runToolLoopInner(
+    env, db, userId, sessionId, messages, complete, execute, originalUserMessage,
+    { ...options, stream: wrapped },
+  );
+  if (turn.kind === 'complete') {
+    return {
+      ...turn,
+      response: {
+        ...turn.response,
+        message: mergeStreamedText(streamed, turn.response.message),
+      },
+    };
+  }
+  if (turn.kind === 'interrupt') {
+    return { ...turn, message: mergeStreamedText(streamed, turn.message) };
+  }
+  return turn;
+}
+
+async function runToolLoopInner(
   env: Env,
   db: D1Database,
   userId: string,
@@ -354,6 +415,7 @@ async function runToolLoop(
   const cardEvents: ToolCardEvent[] = [];
   const maxRounds = recursionLimit(env);
   let mutationNudgeUsed = false;
+  let streamedAny = false;
   let toolChoice: 'auto' | 'required' = 'auto';
   const mutatingIntent =
     looksLikeMutatingUserRequest(originalUserMessage) ||
@@ -378,9 +440,9 @@ async function runToolLoop(
   };
 
   for (let round = 0; round < maxRounds; round++) {
-    // Text streamed during this model call. Whatever is not part of the final message
-    // (text before tool calls, a discarded nudge draft) is cleared with onReset.
-    let streamedChars = 0;
+    // Streamed text is never discarded. When this round streams after earlier text
+    // (pre-tool text, a nudge draft, a failed partial stream) it starts with a separator token.
+    let needSeparator = streamedAny;
     // Status messages already sent early (tool_use block start), so they are not repeated.
     const earlyStatus = new Set<string>();
     const result = await complete({
@@ -402,27 +464,28 @@ async function runToolLoop(
       ...(hooks?.onTextDelta
         ? {
             onTextDelta: (text: string) => {
-              streamedChars += text.length;
+              if (!text) return;
+              if (needSeparator) {
+                needSeparator = false;
+                hooks.onTextDelta?.('\n\n');
+              }
+              streamedAny = true;
               hooks.onTextDelta?.(text);
             },
+            // Mid-stream provider failure: keep the partial text, the fallback text
+            // follows after a separator.
             onTextReset: () => {
-              streamedChars = 0;
-              hooks.onReset?.();
+              needSeparator = streamedAny;
             },
           }
         : {}),
     });
     toolChoice = 'auto';
-    const discardStreamed = () => {
-      if (streamedChars > 0) hooks?.onReset?.();
-      streamedChars = 0;
-    };
 
     if (result.toolCalls.length === 0) {
       if (mutatingIntent && cardEvents.length === 0) {
         if (!mutationNudgeUsed) {
           mutationNudgeUsed = true;
-          discardStreamed();
           messages.push({ role: 'user', content: MUTATION_TOOL_NUDGE });
           toolChoice = 'required';
           continue;
@@ -458,8 +521,7 @@ async function runToolLoop(
       };
     }
 
-    // Pre-tool text is not part of the final message: clear it, then show progress.
-    discardStreamed();
+    // Pre-tool text stays visible; just show tool progress.
     if (hooks?.onStatus) {
       const seen = new Set<string>();
       for (const tc of result.toolCalls) {
