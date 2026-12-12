@@ -255,3 +255,21 @@ describe('addMealPlanShortagesToShoppingList', () => {
     expect(isMutatingTool('addMealPlanShortagesToShoppingList')).toBe(true);
   });
 });
+
+describe('display rounding of shortage / shopping results', () => {
+  it('shows 5.3333 tbsp as 5.25 tbsp in tool results and cards', async () => {
+    recipe('r1', 'Stir fry', [['vegetable oil', '5.3333', 'tbsp']]);
+    state.plans = [plan('m1', '2026-11-17', 'r1', 'Stir fry')];
+
+    const avail = await executeTool(db, 'u1', 'getMealPlanAvailability', RANGE);
+    expect(avail.content).not.toContain('5.3333');
+    expect(avail.content).toContain('5.25');
+
+    const out = await executeTool(db, 'u1', 'addMealPlanShortagesToShoppingList', RANGE);
+    expect(out.content).not.toContain('5.3333');
+    expect(JSON.stringify(out.cardData)).not.toContain('5.3333');
+    const item = (JSON.parse(out.content).items as Array<{ name: string; quantity: unknown; unit: string }>)[0];
+    expect(item.unit).toBe('tbsp');
+    expect(Number(item.quantity)).toBe(5.5); // shopping rounds up to a buyable amount, never 5.3333
+  });
+});

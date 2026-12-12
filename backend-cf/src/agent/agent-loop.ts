@@ -57,6 +57,7 @@ import {
   stripRetractionSentences,
   LeakedNoteStreamFilter,
   cleanModelText,
+  cleanModelSegments,
   LeadingMetaStreamFilter,
   summarizeToolRuns,
   withToolsRun,
@@ -470,7 +471,8 @@ async function runToolLoop(
     };
   }
   if (turn.kind === 'interrupt') {
-    return { ...turn, message: mergeStreamedText(streamed, turn.message) };
+    const merged = cleanModelSegments(mergeStreamedText(streamed, turn.message));
+    return { ...turn, message: merged || turn.message };
   }
   return turn;
 }

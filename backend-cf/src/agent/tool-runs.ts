@@ -240,8 +240,18 @@ const LEADING_META_PATTERNS: RegExp[] = [
   /^(?:traditional |simplified )?(?:chinese|english|spanish|french|german|japanese) (?:reply|response)\b/i,
   /^[^\n]{0,40}\b(?:reply|response);?\s*units?\s*:/i,
   /^(?:okay|ok|alright|right|hmm),?\s+(?:the user|let me|i['’]ll|so the)\b/i,
-  /^let me (?:check|look|first|see|start|think|verify|pull|read|review|take|make sure|figure|confirm|find)\b/i,
-  /^i(?:['’]ll| will| am going to|['’]m going to) (?:check|look up|look at|look into|first|start by|pull up|take a look|read|read through|review|verify|fetch|find out)\b/i,
+  /^(?:now|next|then|first),?\s+(?=let me|i(?:['’]ll| will| am going to|['’]m going to)\b)/i,
+  /^let me (?:check|look|first|see|start|think|verify|pull|read|review|take|make sure|figure|confirm|find|fetch|get|load|grab|retrieve|open|scale|calculate|compute)\b/i,
+  /^i(?:['’]ll| will| am going to|['’]m going to) (?:check|look up|look at|look into|first|start by|pull up|take a look|read|read through|review|verify|fetch|find out|get|load|grab|retrieve|open|now)\b/i,
+  /^(?:the |my )?(?:previous|earlier|prior|last) (?:repl(?:y|ies)|responses?|answers?|messages?) (?:was|were|used|had|are|is)\b/i,
+  /^(?:you|the user) (?:wrote|write|are writing|were writing|switched|changed|used) (?:in )?(?:english|chinese|traditional|simplified|spanish|french|german|japanese)\b/i,
+  /^(?:i['’]m |i am |i['’]ll be |i will be )?(?:switching|switch|changing|moving) (?:to|over to)\b.{0,40}\b(?:english|chinese|traditional|simplified|spanish|french|german|japanese|language)\b/i,
+  /^(?:noted|note|i noticed|i notice)\b.{0,10}\b(?:that )?you\b.{0,60}\b(?:english|chinese|traditional|simplified|spanish|french|german|japanese|language|writ)/i,
+  /^(?:先前|之前|上一次|上次|前面)的?(?:回覆|回答|回复|回應|回应)/,
+  /^(?:您|你)(?:使用|用|改用|切換|切换)(?:了)?(?:繁體|繁体|簡體|简体|中文|英文|英語|英语)/,
+  /^(?:我)?(?:改用|切換|切换|轉換|转换)(?:為|为|成)?(?:繁體|繁体|簡體|简体|中文|英文)/,
+  /^[^。！？\n]{0,30}(?:回覆|回答|回复|語言|语言)[^。！？\n]{0,30}(?:英文|中文|繁體|繁体|簡體|简体)[^。！？\n]{0,30}(?:該注意|该注意|注意|改用|切換|切换)/,
+  /^[^。！？\n]{0,30}(?:英文|中文)[^。！？\n]{0,30}(?:該注意|该注意|改用|切換|切换)/,
   /^first,? i(?:['’]ll| will| need to)\b/i,
   /^(?:使用者|用戶|用户|使用者的訊息)(?:正在)?(?:用|以|是用|使用|寫|写|說|说|的訊息|的消息)/,
   /^系統(?:的|提示|訊息|指示|設定|說|顯示|要求|最後)/,
@@ -288,6 +298,19 @@ export function stripLeadingMeta(text: string): string {
   return chunks.slice(i).join('').trim();
 }
 
+/**
+ * Clean a multi-segment message (segments separated by blank lines, e.g. text streamed over
+ * several model rounds plus the localized approval sentence): strips leaked notes and leading
+ * meta/narration from each segment, drops segments that were only meta, and normalizes spacing.
+ */
+export function cleanModelSegments(text: string): string {
+  return text
+    .split(/\n\s*\n/)
+    .map((seg) => cleanModelText(seg))
+    .filter((seg) => seg.length > 0)
+    .join('\n\n');
+}
+
 /** Full cleanup of model-written reply text: leaked notes, then leading meta/narration. */
 export function cleanModelText(text: string): string {
   return stripLeadingMeta(stripLeakedNotes(text));
@@ -297,7 +320,10 @@ const META_STARTS = [
   'the user', 'the system', 'the reply', 'reply language', 'the final', 'user ', 'let me', "i'll", 'i’ll',
   'i will', 'i am going', "i'm going", 'i’m going', 'i should', 'i need to', 'so i', 'so the', 'okay', 'ok,',
   'alright', 'right,', 'hmm', 'first,', 'traditional', 'simplified', 'chinese', 'english', 'spanish',
-  'french', 'german', 'japanese',
+  'french', 'german', 'japanese', 'now', 'next', 'then', 'previous', 'earlier', 'prior', 'last repl',
+  'you wrote', 'you write', 'you are writing', 'you were writing', 'you switched', 'you changed', 'you used',
+  'noted', 'note', 'i noticed', 'i notice', 'switching', 'switch', 'changing', "i'm switching", 'i’m switching',
+  'i am switching', 'i will be', "i'll be", '先前', '之前', '上一次', '上次', '前面', '您', '你', '改用', '切換', '切换',
   '使用者', '用戶', '用户', '系統', '系统', '回覆', '回复', '回應', '我會', '我会', '我將', '我将', '我用', '我先',
   '我來', '我来', '我去', '讓我', '让我', '所以', '因此',
 ];
