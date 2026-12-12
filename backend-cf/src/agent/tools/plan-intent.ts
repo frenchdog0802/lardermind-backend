@@ -1,3 +1,5 @@
+import { looksLikeInformationalQuestion } from './mutating-intent';
+
 /**
  * Heuristic: the user wants meals planned over several days / a week (or a single
  * plan for a day). Routes the turn to the planner model (deepseek-v4-pro, thinking).
@@ -6,6 +8,8 @@
 export function looksLikeMealPlanRequest(text: string | null | undefined): boolean {
   const t = (text ?? '').trim();
   if (!t) return false;
+  // "Did you plan...?", "how many dinners are planned?" are questions, not plan requests.
+  if (looksLikeInformationalQuestion(t)) return false;
 
   // EN: plan/schedule/organise ... meals/menu/dinners/week
   if (

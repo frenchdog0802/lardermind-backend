@@ -424,7 +424,8 @@ function evidenceParts(type: string, data: Record<string, unknown>): string[] {
         typeof data.recipesCreated === 'number' || typeof data.recipesLinked === 'number'
           ? `, recipesCreated=${data.recipesCreated ?? 0}, recipesLinked=${data.recipesLinked ?? 0}`
           : '';
-      return [`meal_plan_updated mealsScheduled=${n}${r}`];
+      const ap = typeof data.alreadyPlanned === 'number' && data.alreadyPlanned > 0 ? `, alreadyPlanned=${data.alreadyPlanned}` : '';
+      return [`meal_plan_updated mealsScheduled=${n}${r}${ap}`];
     }
     case 'preferences_updated':
       return ['preferences_updated'];
@@ -443,7 +444,14 @@ function evidenceParts(type: string, data: Record<string, unknown>): string[] {
           return typeof o.name === 'string' ? o.name : '';
         })
         .filter(Boolean);
-      return [`pending approval, NOT yet executed: ${names.join(', ') || 'tools'}`];
+      // Steps already applied earlier in the same turn (approved before this next card).
+      const prior = rec(data.priorCard);
+      const priorParts =
+        typeof prior.type === 'string' ? evidenceParts(prior.type, rec(prior.data)) : [];
+      return [
+        ...priorParts,
+        `pending approval, NOT yet executed: ${names.join(', ') || 'tools'}`,
+      ];
     }
     default:
       return [];

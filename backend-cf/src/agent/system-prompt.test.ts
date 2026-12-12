@@ -58,6 +58,8 @@ describe('buildCookingAssistantSystemPrompt', () => {
     expect(p).toMatch(/never retract a correct answer/);
     expect(p).toMatch(/Say "saved" only after a success tool result/);
     expect(p).toMatch(/do not re-add items/);
+    expect(p).toMatch(/NEVER a request to repeat them/);
+    expect(p).toMatch(/answer the user.s latest message first/i);
     expect(p).toMatch(/getShoppingList/);
     expect(p).toMatch(/never invent pantry items, quantities, or saved recipes/);
     expect(p).toMatch(/never report that call as saved/);

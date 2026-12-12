@@ -1,4 +1,36 @@
 /**
+ * Heuristic: the message asks ABOUT data or past actions ("did you save...?",
+ * "are you sure?", "how many eggs...?", 是否/有沒有/確定嗎). Such messages are answered
+ * from history / read tools and must never force planning or a mutating tool.
+ */
+export function looksLikeInformationalQuestion(text: string | null | undefined): boolean {
+  const t = (text ?? '').trim();
+  if (!t) return false;
+  const asksQuestion = /[?？]\s*$/.test(t);
+  if (
+    /^(did|have|has|had|was|were|are|is|does|do|how\s+many|how\s+much|what|which|why|when|where|who)\b/i.test(
+      t,
+    ) &&
+    // "do you want to..." / "do me a favour" style requests still count as questions
+    // only when they end in "?" or start with a clear past/state question.
+    (asksQuestion || /^(did|have|has|was|were|how\s+many|how\s+much)\b/i.test(t))
+  ) {
+    return true;
+  }
+  if (/\b(are\s+you\s+sure|did\s+you\s+(actually\s+)?(save|add|schedule|create|plan|put))\b/i.test(t)) {
+    return true;
+  }
+  if (
+    /(是否|有沒有|有没有|有無|有无|多少|幾個|几个|幾包|几包|幾份|几份|有幾|有几|(確定|确定|真的)[嗎吗]|你.{0,6}(有|已經|已经).{0,6}(存|保存|儲存|加|排|建立)(了|過|过)?[嗎吗])/u.test(
+      t,
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
  * Heuristic: user asks to change pantry / shopping / recipes / meal plans / preferences.
  * Used to block text-only false "saved" replies when tools were not called.
  *
@@ -7,6 +39,8 @@
 export function looksLikeMutatingUserRequest(text: string): boolean {
   const t = text.trim();
   if (!t) return false;
+  // Questions about data / past actions are never write requests.
+  if (looksLikeInformationalQuestion(t)) return false;
 
   // Planning / draft list asks — not a write until the user explicitly saves.
   if (

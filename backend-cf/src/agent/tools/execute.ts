@@ -780,6 +780,8 @@ async function executePlanMeals(
   const linkedIds = new Set<string>();
   const createdRecipeIds = new Set<string>();
   const existingInSlot = await existingNamesInSlots(db, userId, slice);
+  const alreadyPlanned: Array<{ serving_date: string; meal_type: string; meal_name: string }> = [];
+  const normName = (n: string) => n.trim().toLowerCase().replace(/\s+/g, ' ');
 
   for (let i = 0; i < slice.length; i++) {
     const item = slice[i];
@@ -810,6 +812,12 @@ async function executePlanMeals(
     }
     if (!mealName) {
       errors.push({ index: i, error: 'meal_name is required' });
+      continue;
+    }
+    // Identical (date, meal_type, name) already on the calendar: skip, never duplicate.
+    const existingNames = existingInSlot[servingDate]?.[mealType] ?? [];
+    if (existingNames.some((n) => normName(n) === normName(mealName))) {
+      alreadyPlanned.push({ serving_date: servingDate, meal_type: mealType, meal_name: mealName });
       continue;
     }
     if (!recipeId) {
@@ -890,10 +898,12 @@ async function executePlanMeals(
       recipesLinked: linkedIds.size,
       byDate,
       existingInSlot,
+      alreadyPlanned,
+      alreadyPlannedCount: alreadyPlanned.length,
       savedBySlot: perSlot,
-      ...(errors.length > 0 || created.length < raw.length
+      ...(errors.length > 0 || created.length + alreadyPlanned.length < raw.length
         ? {
-            notSaved: raw.length - created.length,
+            notSaved: raw.length - created.length - alreadyPlanned.length,
             warning:
               'Not every requested meal was saved. Tell the user exactly which entries failed (see errors / truncated) — do not say everything was scheduled.',
           }
@@ -904,6 +914,7 @@ async function executePlanMeals(
     cardData: {
       mealsScheduled: created.length,
       mealsRequested: raw.length,
+      alreadyPlanned: alreadyPlanned.length,
       recipesCreated: createdRecipeIds.size,
       recipesLinked: linkedIds.size,
       byDate,

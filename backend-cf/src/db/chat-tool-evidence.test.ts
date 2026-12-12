@@ -86,3 +86,34 @@ describe('getRecentMessagesForModel tool evidence', () => {
     expect(msgs[1]!.content).toMatch(/^Saved!\n\n\[Tool results from this turn \(ground truth\): recipe_created 'Pasta'/);
   });
 });
+
+describe('toolEvidenceNote on resumed turns', () => {
+  it('keeps steps already applied (priorCard) when a resume ends at a new approval card', () => {
+    const note = toolEvidenceNote(
+      'interrupt',
+      JSON.stringify({
+        pendingTools: [{ name: 'addMealPlanShortagesToShoppingList' }],
+        priorCard: {
+          type: 'meal_plan_updated',
+          data: { mealsScheduled: 7, recipesCreated: 7, recipesLinked: 0 },
+        },
+      }),
+    );
+    expect(note).toContain('meal_plan_updated mealsScheduled=7, recipesCreated=7');
+    expect(note).toContain('pending approval, NOT yet executed: addMealPlanShortagesToShoppingList');
+  });
+
+  it('reports alreadyPlanned and multi_action results from the final resumed message', () => {
+    const note = toolEvidenceNote(
+      'multi_action',
+      JSON.stringify({
+        actions: [
+          { type: 'meal_plan_updated', data: { mealsScheduled: 0, alreadyPlanned: 7 } },
+          { type: 'shopping_list_updated', data: { items: [{ name: 'eggs', quantity: 6, unit: 'pcs' }] } },
+        ],
+      }),
+    );
+    expect(note).toContain('alreadyPlanned=7');
+    expect(note).toContain('eggs 6 pcs');
+  });
+});
