@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { createSqliteD1 } from '../test-utils/sqlite-d1';
-import { createSession, getRecentMessagesForModel, insertMessage, toolEvidenceNote } from './chat';
+import {
+  createSession,
+  getRecentMessagesForModel,
+  insertHitlOutcomeMessage,
+  insertMessage,
+  toolEvidenceNote,
+} from './chat';
 
 describe('toolEvidenceNote', () => {
   it('is empty for text / missing data', () => {
@@ -115,5 +121,62 @@ describe('toolEvidenceNote on resumed turns', () => {
     );
     expect(note).toContain('alreadyPlanned=7');
     expect(note).toContain('eggs 6 pcs');
+  });
+});
+
+describe('resolved approval cards in model history', () => {
+  async function setup() {
+    const { db, sqlite } = createSqliteD1();
+    sqlite.exec(
+      `INSERT INTO users (id, first_name, last_name, name, email, google_id) VALUES ('u1', 'A', 'B', 'A B', 'e@x.com', 'g1')`,
+    );
+    const s = await createSession(db, 'u1');
+    return { db, s };
+  }
+
+  it('marks earlier interrupts APPROVED/EXECUTED once a later assistant row exists', async () => {
+    const { db, s } = await setup();
+    await insertMessage(db, { userId: 'u1', sessionId: s.id, role: 'user', content: 'plan my week' });
+    await insertMessage(db, {
+      userId: 'u1', sessionId: s.id, role: 'assistant', content: 'Approve plan?',
+      responseType: 'interrupt', cardData: { pendingTools: [{ name: 'planMeals' }] },
+    });
+    await insertHitlOutcomeMessage(db, {
+      interruptId: 'i1', decision: 'approve', userId: 'u1', sessionId: s.id, content: 'Approve shortages?',
+      responseType: 'interrupt',
+      cardData: {
+        pendingTools: [{ name: 'addMealPlanShortagesToShoppingList' }],
+        priorCard: { type: 'meal_plan_updated', data: { mealsScheduled: 7, recipesCreated: 7, recipesLinked: 0 } },
+      },
+    });
+    await insertHitlOutcomeMessage(db, {
+      interruptId: 'i2', decision: 'approve', userId: 'u1', sessionId: s.id, content: 'Done',
+      responseType: 'shopping_list_updated', cardData: { items: [{ name: 'eggs', quantity: 6 }] },
+    });
+    const text = (await getRecentMessagesForModel(db, 'u1', s.id)).map((m) => m.content).join('\n');
+    expect(text).not.toContain('not yet executed');
+    expect(text).not.toContain('NOT yet executed');
+    expect(text).toContain('planMeals — user APPROVED; EXECUTED');
+    expect(text).toContain('addMealPlanShortagesToShoppingList — user APPROVED; EXECUTED');
+    expect(text).toContain('EXECUTED (ground truth): meal_plan_updated mealsScheduled=7, recipesCreated=7');
+    expect(text).toContain('shopping_list_updated itemsAdded=1: eggs 6');
+  });
+
+  it('keeps pending wording only for the last unresolved interrupt, and shows rejections', async () => {
+    const { db, s } = await setup();
+    await insertMessage(db, {
+      userId: 'u1', sessionId: s.id, role: 'assistant', content: 'Approve?',
+      responseType: 'interrupt', cardData: { pendingTools: [{ name: 'createRecipe' }] },
+    });
+    await insertHitlOutcomeMessage(db, {
+      interruptId: 'i1', decision: 'reject', userId: 'u1', sessionId: s.id, content: 'Okay, skipped.',
+    });
+    await insertMessage(db, {
+      userId: 'u1', sessionId: s.id, role: 'assistant', content: 'Approve again?',
+      responseType: 'interrupt', cardData: { pendingTools: [{ name: 'planMeals' }] },
+    });
+    const text = (await getRecentMessagesForModel(db, 'u1', s.id)).map((m) => m.content);
+    expect(text[0]).toContain('createRecipe — user REJECTED; NOT executed');
+    expect(text[2]).toContain('pending approval, NOT yet executed: planMeals');
   });
 });

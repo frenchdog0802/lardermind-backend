@@ -1040,6 +1040,7 @@ async function persistResumeOutcome(
   if (checkpoint.response) {
     await insertHitlOutcomeMessage(db, {
       interruptId: checkpoint.interruptId,
+      decision: checkpoint.decision,
       userId: input.userId,
       sessionId: input.sessionId,
       content: checkpoint.response.message,
@@ -1159,6 +1160,7 @@ export async function resumeAgentTurn(
       };
       await insertHitlOutcomeMessage(db, {
         interruptId: checkpoint.interruptId,
+        decision: checkpoint.decision,
         userId: input.userId,
         sessionId: input.sessionId,
         content: response.message,
@@ -1417,6 +1419,7 @@ export async function resumeAgentTurn(
 
     await insertHitlOutcomeMessage(db, {
       interruptId,
+      decision,
       userId: input.userId,
       sessionId: input.sessionId,
       content: response.message,

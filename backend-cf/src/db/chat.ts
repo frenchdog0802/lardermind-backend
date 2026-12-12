@@ -401,7 +401,11 @@ function itemsLabel(items: unknown): string {
     .join(', ');
 }
 
-function evidenceParts(type: string, data: Record<string, unknown>): string[] {
+function evidenceParts(
+  type: string,
+  data: Record<string, unknown>,
+  laterRowExists = false,
+): string[] {
   switch (type) {
     case 'recipe_created':
     case 'recipe_updated': {
@@ -447,11 +451,21 @@ function evidenceParts(type: string, data: Record<string, unknown>): string[] {
       // Steps already applied earlier in the same turn (approved before this next card).
       const prior = rec(data.priorCard);
       const priorParts =
-        typeof prior.type === 'string' ? evidenceParts(prior.type, rec(prior.data)) : [];
-      return [
-        ...priorParts,
-        `pending approval, NOT yet executed: ${names.join(', ') || 'tools'}`,
-      ];
+        typeof prior.type === 'string'
+          ? evidenceParts(prior.type, rec(prior.data)).map((p) => `EXECUTED (ground truth): ${p}`)
+          : [];
+      const label = names.join(', ') || 'tools';
+      const resolved = typeof data.resolved === 'string' ? data.resolved : '';
+      if (resolved === 'rejected' || resolved === 'expired') {
+        return [...priorParts, `Approval card: ${label} — user ${resolved.toUpperCase()}; NOT executed`];
+      }
+      if (resolved === 'approved' || laterRowExists) {
+        return [
+          ...priorParts,
+          `Approval card: ${label} — user APPROVED; EXECUTED (results in the later messages)`,
+        ];
+      }
+      return [...priorParts, `pending approval, NOT yet executed: ${label}`];
     }
     default:
       return [];
@@ -465,6 +479,7 @@ function evidenceParts(type: string, data: Record<string, unknown>): string[] {
 export function toolEvidenceNote(
   responseType: string | null | undefined,
   cardDataJson: string | null | undefined,
+  laterAssistantRowExists = false,
 ): string {
   if (!responseType || responseType === 'text' || !cardDataJson) return '';
   let data: Record<string, unknown>;
@@ -473,7 +488,7 @@ export function toolEvidenceNote(
   } catch {
     return '';
   }
-  const parts = evidenceParts(responseType, data).filter(Boolean);
+  const parts = evidenceParts(responseType, data, laterAssistantRowExists).filter(Boolean);
   if (parts.length === 0) return '';
   let body = parts.join('; ');
   const max = EVIDENCE_MAX_CHARS - EVIDENCE_PREFIX.length - 1;
@@ -499,11 +514,19 @@ export async function getRecentMessagesForModel(
       card_data?: string | null;
     }>();
 
-  return (results ?? [])
-    .reverse()
-    .map((row) => {
+  const rows = (results ?? []).reverse();
+  // An interrupt row followed by a later assistant row was already resolved by the user.
+  let laterAssistant = false;
+  const laterFlags = new Array<boolean>(rows.length).fill(false);
+  for (let i = rows.length - 1; i >= 0; i--) {
+    laterFlags[i] = laterAssistant;
+    if (rows[i]!.role === 'assistant') laterAssistant = true;
+  }
+  return rows.map((row, i) => {
       const note =
-        row.role === 'assistant' ? toolEvidenceNote(row.response_type, row.card_data) : '';
+        row.role === 'assistant'
+          ? toolEvidenceNote(row.response_type, row.card_data, laterFlags[i])
+          : '';
       return {
         role: row.role as 'user' | 'assistant',
         content: note ? `${row.content}\n\n${note}` : row.content,
@@ -706,9 +729,27 @@ export async function insertHitlOutcomeMessage(
     content: string;
     responseType?: string;
     cardData?: Record<string, unknown>;
+    decision?: 'approve' | 'reject' | 'expire';
   },
 ): Promise<void> {
   const now = nowUnixSeconds();
+  if (input.decision) {
+    // Record the user's decision on the newest unresolved approval card of this session.
+    const resolved =
+      input.decision === 'approve' ? 'approved' : input.decision === 'reject' ? 'rejected' : 'expired';
+    await db
+      .prepare(
+        `UPDATE ai_messages SET card_data = json_set(card_data, '$.resolved', ?)
+         WHERE id = (
+           SELECT id FROM ai_messages
+           WHERE user_id = ? AND session_id = ? AND role = 'assistant' AND response_type = 'interrupt'
+             AND card_data IS NOT NULL AND json_extract(card_data, '$.resolved') IS NULL
+             AND id != ?
+           ORDER BY created_at DESC, rowid DESC LIMIT 1)`,
+      )
+      .bind(resolved, input.userId, input.sessionId, `hitl-${input.interruptId}`.slice(0, 200))
+      .run();
+  }
   await db
     .prepare(
       `INSERT OR IGNORE INTO ai_messages
