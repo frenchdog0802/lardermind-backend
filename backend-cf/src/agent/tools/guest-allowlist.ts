@@ -4,6 +4,7 @@ export const GUEST_TOOL_ALLOWLIST = new Set([
   'listMyRecipes',
   'getRecipeDetails',
   'getPreferences',
+  'getShoppingList',
   'suggestMealsFromPantry',
   'addPantryItems',
   'createRecipe',

@@ -11,6 +11,7 @@ import {
   listRecipes,
   toRecipeDto,
   updateRecipe,
+  withDefaultFolder,
   type RecipeIngredientInput,
   type RecipeInput,
   type RecipePatch,
@@ -153,7 +154,11 @@ recipeRoutes.get('/api/recipe', async (c) => {
   const userId = c.get('userId');
   const page = parsePage(c.req.query('limit'), c.req.query('cursor'));
   if (!page.ok) return c.json(fail(page.message), 400);
-  const rows = await listRecipes(c.env.DB, userId, c.req.query('q'), page.value);
+  const rows = await withDefaultFolder(
+    c.env.DB,
+    userId,
+    await listRecipes(c.env.DB, userId, c.req.query('q'), page.value),
+  );
   const byRecipe = await listIngredientRowsForRecipes(
     c.env.DB,
     rows.map((r) => r.id),

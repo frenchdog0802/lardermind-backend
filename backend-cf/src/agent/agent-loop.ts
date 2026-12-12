@@ -601,7 +601,7 @@ async function runToolLoopInner(
 }
 
 const CONTINUE_AFTER_APPROVAL_NUDGE =
-  'The approved changes above were applied. If the user\'s request still has steps left that need tools (for example scheduling the recipes you just created with planMeals, or adding missing items to the shopping list), call those tools now. Otherwise briefly confirm the outcome for the user without calling tools.';
+  'The approved changes above were applied. If the user\'s request still has steps left that need tools (for example scheduling the recipes you just created with planMeals, or adding missing items to the shopping list), call those tools now. Otherwise briefly confirm the outcome for the user without calling tools. Write the reply only from the real tool results above: state counts exactly, and say plainly anything that failed or was not saved.';
 const CONTINUE_MAX_ROUNDS = 4;
 
 type ContinueResult =
@@ -1040,6 +1040,7 @@ async function persistResumeOutcome(
   if (checkpoint.response) {
     await insertHitlOutcomeMessage(db, {
       interruptId: checkpoint.interruptId,
+      decision: checkpoint.decision,
       userId: input.userId,
       sessionId: input.sessionId,
       content: checkpoint.response.message,
@@ -1159,6 +1160,7 @@ export async function resumeAgentTurn(
       };
       await insertHitlOutcomeMessage(db, {
         interruptId: checkpoint.interruptId,
+        decision: checkpoint.decision,
         userId: input.userId,
         sessionId: input.sessionId,
         content: response.message,
@@ -1417,6 +1419,7 @@ export async function resumeAgentTurn(
 
     await insertHitlOutcomeMessage(db, {
       interruptId,
+      decision,
       userId: input.userId,
       sessionId: input.sessionId,
       content: response.message,

@@ -87,4 +87,31 @@ describe('planMeals ledger (real SQL)', () => {
     expect(body.warning).toMatch(/Not every requested meal was saved/);
     expect(body.byDate).toEqual({ '2026-11-20': { dinner: ['Rice'] } });
   });
+
+  it('skips entries identical to an existing plan entry and reports alreadyPlanned', async () => {
+    const { db } = setup();
+    const meals = [
+      { meal_name: 'Tomato Egg', meal_type: 'dinner', serving_date: '2026-12-01', steps: ['cook'] },
+      { meal_name: 'Garlic Spinach', meal_type: 'dinner', serving_date: '2026-12-01', steps: ['cook'] },
+    ];
+    const first = JSON.parse((await executeTool(db, U, 'planMeals', { meals })).content);
+    expect(first.createdCount).toBe(2);
+    expect(first.alreadyPlanned).toEqual([]);
+
+    const second = await executeTool(db, U, 'planMeals', {
+      meals: [
+        { ...meals[0], meal_name: ' tomato  egg ' },
+        meals[1]!,
+        { meal_name: 'New Dish', meal_type: 'dinner', serving_date: '2026-12-01' },
+      ],
+    });
+    const body = JSON.parse(second.content);
+    expect(body.createdCount).toBe(1);
+    expect(body.alreadyPlannedCount).toBe(2);
+    expect(body.alreadyPlanned).toHaveLength(2);
+    expect(body.notSaved).toBeUndefined();
+    expect(second.cardData?.alreadyPlanned).toBe(2);
+    const rows = await listMealPlans(db, U);
+    expect(rows.map((r) => r.meal_name).sort()).toEqual(['Garlic Spinach', 'New Dish', 'Tomato Egg']);
+  });
 });

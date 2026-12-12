@@ -236,15 +236,18 @@ async function executeAddMealPlanShortages(
   }
 
   const cardType = TOOL_CARD_TYPES.addMealPlanShortagesToShoppingList!;
+  const totalCount = (await listShoppingListItems(db, userId)).length;
   return {
     content: JSON.stringify({
       items: created,
       mergedCount,
+      addedCount: created.length,
+      totalCount,
       skipped,
       note: 'Only missing quantities (needed minus on hand) were added.',
     }),
     cardType,
-    cardData: { items: created, itemsAdded: created.length, mergedCount },
+    cardData: { items: created, itemsAdded: created.length, mergedCount, totalCount },
   };
 }
 
@@ -774,7 +777,11 @@ async function executePlanMeals(
   const created: ReturnType<typeof toMealPlanDto>[] = [];
   const errors: Array<{ index: number; error: string }> = [];
   const recipesCache: { rows?: RecipeRow[] } = {};
+  const linkedIds = new Set<string>();
+  const createdRecipeIds = new Set<string>();
   const existingInSlot = await existingNamesInSlots(db, userId, slice);
+  const alreadyPlanned: Array<{ serving_date: string; meal_type: string; meal_name: string }> = [];
+  const normName = (n: string) => n.trim().toLowerCase().replace(/\s+/g, ' ');
 
   for (let i = 0; i < slice.length; i++) {
     const item = slice[i];
@@ -807,6 +814,12 @@ async function executePlanMeals(
       errors.push({ index: i, error: 'meal_name is required' });
       continue;
     }
+    // Identical (date, meal_type, name) already on the calendar: skip, never duplicate.
+    const existingNames = existingInSlot[servingDate]?.[mealType] ?? [];
+    if (existingNames.some((n) => normName(n) === normName(mealName))) {
+      alreadyPlanned.push({ serving_date: servingDate, meal_type: mealType, meal_name: mealName });
+      continue;
+    }
     if (!recipeId) {
       // Link by name so the calendar can check the pantry for this meal.
       const linked = await resolvePlanRecipe(
@@ -816,6 +829,36 @@ async function executePlanMeals(
         recipesCache,
       );
       if (linked) recipeId = linked.id;
+    }
+    if (recipeId) {
+      if (!createdRecipeIds.has(recipeId)) linkedIds.add(recipeId);
+    } else {
+      // Planning auto-saves the dish as a recipe (Uncategorized) so it is linked on the calendar.
+      try {
+        const steps = obj.steps ?? obj.instructions;
+        const recipe = await createRecipe(db, userId, {
+          meal_name: mealName,
+          instructions: Array.isArray(steps)
+            ? steps.map((x) => String(x))
+            : asString(steps),
+          ingredients: ingredientInputsFromArgs(obj),
+        });
+        recipeId = recipe.id;
+        createdRecipeIds.add(recipe.id);
+        recipesCache.rows?.push({
+          id: recipe.id,
+          user_id: userId,
+          folder_id: recipe.folder_id,
+          meal_name: recipe.meal_name,
+          instructions: '',
+          image_url: null,
+          image_public_id: null,
+          created_at: null,
+          updated_at: null,
+        });
+      } catch {
+        // Recipe is best-effort; the meal itself is still scheduled below.
+      }
     }
     try {
       const row = await createMealPlan(db, userId, {
@@ -851,12 +894,16 @@ async function executePlanMeals(
       // Ledger: report only what is listed here as scheduled.
       requested: raw.length,
       createdCount: created.length,
+      recipesCreated: createdRecipeIds.size,
+      recipesLinked: linkedIds.size,
       byDate,
       existingInSlot,
+      alreadyPlanned,
+      alreadyPlannedCount: alreadyPlanned.length,
       savedBySlot: perSlot,
-      ...(errors.length > 0 || created.length < raw.length
+      ...(errors.length > 0 || created.length + alreadyPlanned.length < raw.length
         ? {
-            notSaved: raw.length - created.length,
+            notSaved: raw.length - created.length - alreadyPlanned.length,
             warning:
               'Not every requested meal was saved. Tell the user exactly which entries failed (see errors / truncated) — do not say everything was scheduled.',
           }
@@ -867,6 +914,9 @@ async function executePlanMeals(
     cardData: {
       mealsScheduled: created.length,
       mealsRequested: raw.length,
+      alreadyPlanned: alreadyPlanned.length,
+      recipesCreated: createdRecipeIds.size,
+      recipesLinked: linkedIds.size,
       byDate,
       meals: mealsCard,
       ...(created[0] ? mealPlanUpdatedCardData(created[0]) : {}),
@@ -1023,15 +1073,31 @@ export async function executeTool(
         created.push(toShoppingListItemDto(row));
       }
       const cardType = TOOL_CARD_TYPES.addItemsToShoppingList!;
+      const totalCount = (await listShoppingListItems(db, userId)).length;
       return {
-        content: JSON.stringify({ items: created, mergedCount }),
+        content: JSON.stringify({
+          items: created,
+          mergedCount,
+          addedCount: created.length,
+          totalCount,
+          note: `addedCount = lines added or merged by this call; totalCount = all lines now on the list. State these numbers exactly.`,
+        }),
         cardType,
         cardData: {
           items: created,
           itemsAdded: created.length,
           mergedCount,
+          totalCount,
         },
       };
+    }
+    case 'getShoppingList': {
+      const rows = await listShoppingListItems(db, userId);
+      const items = rows.map((r) => {
+        const d = toShoppingListItemDto(r);
+        return { name: d.name, quantity: d.quantity, unit: d.unit, checked: d.checked };
+      });
+      return { content: JSON.stringify({ items, totalCount: items.length }) };
     }
     case 'createRecipe': {
       const mealName = asString(args.meal_name).trim();

@@ -9,7 +9,7 @@ export const MEAL_TYPES = ['breakfast', 'lunch', 'dinner', 'snack'];
 /** planMeals cap per call (the executor also truncates to this as a safety net). */
 export const PLAN_MEALS_MAX_ENTRIES = 28;
 const UNIT_RULE =
-  'Must be one of the app units: g, kg, oz, lb, ml, l, tsp, tbsp, cup, pcs, clove, can, slice, stalk, bunch. Never invent units (no bottle, carton, loaf, pack). Liquids (milk, oil) use ml or l; bread/eggs/fruit use pcs (bread may use slice); dry goods use g or kg.';
+  'Must be one of the app units: g, kg, oz, lb, ml, l, tsp, tbsp, cup, pcs, clove, can, slice, stalk, bunch. Never invent units (no bottle, carton, loaf, pack). Liquids (milk, oil) use ml or l; bread/eggs/fruit use pcs (bread may use slice); dry goods use g or kg. Do not invent unit conversions (e.g. 包 ↔ g). The app converts tsp/tbsp/cup of common dry goods (sugar, salt, flour, rice, butter, spices) to grams, so that alone is not a shortage; for other unit mismatches ask or treat the item as missing. In recipes keep the source/user units exactly.';
 
 export const COOKING_TOOLS: LlmToolDefinition[] = [
   {
@@ -66,6 +66,15 @@ export const COOKING_TOOLS: LlmToolDefinition[] = [
   {
     type: 'function',
     function: {
+      name: 'getShoppingList',
+      description:
+        'Read-only: the current shopping list. Returns items (name, quantity, unit, checked) and totalCount. Use it to answer questions about the list or before claiming what is on it.',
+      parameters: { type: 'object', properties: {}, additionalProperties: false },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'getPreferences',
       description: 'Get user cooking preferences.',
       parameters: { type: 'object', properties: {}, additionalProperties: false },
@@ -76,7 +85,7 @@ export const COOKING_TOOLS: LlmToolDefinition[] = [
     function: {
       name: 'suggestMealsFromPantry',
       description:
-        'Suggest saved recipes that match pantry ingredients. Each suggestion has cookStatus (cookable | conditionally_cookable | uncookable), missingMains, conditionalSeasonings. actions with action_required define_unit mean a unit card is shown to the user; call this tool again after they define the conversion. When the pantry is empty or nothing overlaps, it returns the user saved recipes (preference-filtered) as general suggestions (generalSuggestion: true, cookStatus uncookable, all ingredients in missingIngredients); with no saved recipes it returns an empty list plus a hint. Neither is a dead end: build a shopping list from them or from dishes you propose, instead of asking the user to add ingredients.',
+        'Suggest saved recipes that match pantry ingredients. Each suggestion has cookStatus (cookable | conditionally_cookable | uncookable), missingMains, conditionalSeasonings. actions with action_required define_unit mean a unit card is shown to the user (point them to it, e.g. 「設定 1 包排骨 = ___ g」, instead of asking for a free-form ratio); call this tool again after they define the conversion (card submit or chat context). conditionally_cookable means only default staples (oil, salt, soy, sugar…) are missing: say they can cook IF they have them, never fully cookable; if preferences assumeBasicSeasonings is false treat every gap strictly. Lead with missingMains when uncookable. When the pantry is empty or nothing overlaps, it returns the user saved recipes (preference-filtered) as general suggestions (generalSuggestion: true, cookStatus uncookable, all ingredients in missingIngredients); with no saved recipes it returns an empty list plus a hint. Neither is a dead end: build a shopping list from them or from dishes you propose, instead of asking the user to add ingredients.',
       parameters: { type: 'object', properties: {}, additionalProperties: false },
     },
   },
@@ -85,7 +94,7 @@ export const COOKING_TOOLS: LlmToolDefinition[] = [
     function: {
       name: 'addPantryItems',
       description:
-        'Add or merge-add items into the pantry (requires approval). Use name/unit in the same language as the user message. Do not invent quantities the user did not state — ask, or use 1 and say it was assumed.',
+        'Add or merge-add positive quantities into the pantry (requires approval). Food only: skip non-food lines and continue with the rest. Use name/unit in the same language as the user message. Do not invent quantities the user did not state — ask, or use 1 and say it was assumed.',
       parameters: {
         type: 'object',
         properties: {
@@ -188,7 +197,7 @@ export const COOKING_TOOLS: LlmToolDefinition[] = [
     function: {
       name: 'addItemsToShoppingList',
       description:
-        'Add ad-hoc items the user names to the shopping list (requires approval). For missing meal-plan ingredients use addMealPlanShortagesToShoppingList instead. Use name/unit in the same language as the user message.',
+        'Add ad-hoc items the user names to the shopping list (requires approval). Result has addedCount and totalCount: quote them exactly. For missing meal-plan ingredients use addMealPlanShortagesToShoppingList instead. Use name/unit in the same language as the user message.',
       parameters: {
         type: 'object',
         properties: {
@@ -329,7 +338,7 @@ export const COOKING_TOOLS: LlmToolDefinition[] = [
     function: {
       name: 'planMeals',
       description:
-        'Schedule multiple dishes on the calendar (requires approval). Prefer over repeated addRecipeToMenu for multi-day plans. A slot may hold several dishes: add one entry per dish (main, side, soup) with the same serving_date and meal_type; never merge dishes into one name. Include every dish of the plan the user confirmed (max 28 entries per call). Result: created (saved rows), createdCount, requested, byDate {date: {meal_type: names}}, existingInSlot (meals already in those slots before this call), errors, truncated — report only what is in created/byDate and name anything not saved. Does not deduct pantry; soft-reserves only.',
+        'Schedule multiple dishes on the calendar (requires approval). Prefer over repeated addRecipeToMenu for multi-day plans. A slot may hold several dishes: add one entry per dish (main, side, soup) with the same serving_date and meal_type; never merge dishes into one name. Include every dish of the plan (max 28 entries per call; if more is requested, tell the user you are capping and never claim a full calendar write). Each dish is saved as a recipe on approval (linked to an existing recipe with the same name, else created in Uncategorized), so include ingredients and steps per dish. Result: recipesCreated, recipesLinked, created (saved rows), createdCount, requested, byDate {date: {meal_type: names}}, existingInSlot (meals already in those slots before this call; if non-empty tell the user duplicates were kept and nothing was overwritten), errors, truncated — report only what is in created/byDate and name anything not saved. Does not deduct pantry; soft-reserves only.',
       parameters: {
         type: 'object',
         properties: {
@@ -355,6 +364,24 @@ export const COOKING_TOOLS: LlmToolDefinition[] = [
                   description: 'YYYY-MM-DD',
                 },
                 recipe_id: { type: 'string' },
+                ingredients: {
+                  type: 'array',
+                  description: 'Recipe ingredients of this dish (saved as a recipe).',
+                  items: {
+                    type: 'object',
+                    properties: {
+                      name: { type: 'string' },
+                      quantity: { type: 'number' },
+                      unit: { type: 'string', enum: UNIT_ENUM },
+                    },
+                    required: ['name', 'unit'],
+                  },
+                },
+                steps: {
+                  type: 'array',
+                  description: 'Cooking steps of this dish.',
+                  items: { type: 'string' },
+                },
               },
               required: ['meal_name', 'meal_type', 'serving_date'],
             },

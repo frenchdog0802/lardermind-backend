@@ -210,11 +210,12 @@ describe('regression: 5 dinners x (main + side) are all scheduled and reported t
     expect(rows.every((r) => r.meal_name.trim().length > 0)).toBe(true);
     const recipes = await listRecipes(db, U);
     expect(recipes.map((r) => r.meal_name).sort()).toEqual(
-      [MAINS[0], MAINS[2], MAINS[4]].sort(),
+      // 3 created up front + the other 7 dishes auto-saved when the plan was approved.
+      [...MAINS, ...SIDES].sort(),
     );
-    // The three created recipes are linked by name; the other dishes are scheduled by name.
+    // Every dish is linked to a recipe (3 pre-created, 7 auto-saved on plan approval).
     expect(rows.filter((r) => r.recipe_id).map((r) => r.meal_name).sort()).toEqual(
-      [MAINS[0], MAINS[2], MAINS[4]].sort(),
+      [...MAINS, ...SIDES].sort(),
     );
     expect(await getPendingInterrupt(db, U, sessionId)).toBeNull();
   });
