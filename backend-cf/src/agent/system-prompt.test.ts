@@ -30,24 +30,17 @@ describe('buildCookingAssistantSystemPrompt', () => {
   it('injects today and forbids inventing another today date', () => {
     const p = prompt();
     expect(p).toContain("Today's local calendar date is 2026-10-11");
-    expect(p).toMatch(/今天|today/i);
     expect(p).toMatch(/Do not invent a different calendar date/i);
   });
 
-  it('forbids inventing prior tool failure against visible successes', () => {
-    const p = prompt();
-    expect(p).toMatch(/prior turn failed to call tools/i);
-    expect(p).toMatch(/successful tool or card result/i);
-  });
-
-  it('is ordered by priority: language, truthfulness, planning, approval, empty kitchen, calendar tail', () => {
+  it('is ordered: language, truth, acting, planning, pantry, calendar tail', () => {
     const p = prompt();
     const order = [
       '1. Language',
-      '2. Truthfulness',
-      '3. Planning contract',
-      '4. Approval behaviour',
-      '5. Empty or sparse kitchen',
+      '2. Truth and data',
+      '3. Acting',
+      '4. Planning',
+      '5. Pantry, recipes, units',
       '6. Calendar context',
       'Reply language:',
     ].map((heading) => p.indexOf(heading));
@@ -55,179 +48,107 @@ describe('buildCookingAssistantSystemPrompt', () => {
     expect([...order].sort((a, b) => a - b)).toEqual(order);
   });
 
-  it('truthfulness: writes only via tools; claims only what the latest result created (R2)', () => {
+  it('truthfulness: tools only, claim only what results show, success is proof, never invent', () => {
     const p = prompt();
-    expect(p).toMatch(/ONLY through tools/);
-    expect(p).toMatch(/you MUST call the tool/i);
-    expect(p).toMatch(/Only state as done what appears in the latest tool result's `created` \/ `byDate`/);
-    expect(p).toMatch(/If `errors` is non-empty.*createdCount < requested, say exactly what was not saved/);
-    // The old wording that biased toward claiming success is gone.
-    expect(p).not.toMatch(/do not invent failure/i);
-    expect(p).toMatch(/only such a result counts as proof/);
+    expect(p).toMatch(/read and changed only through tools/);
+    expect(p).toMatch(/call the tool — don't just describe the change/);
+    expect(p).toMatch(/only if a tool result shows it/);
+    expect(p).toMatch(/Report errors, truncation, or partial counts exactly/);
+    expect(p).toMatch(/successful tool\/card result in the conversation is proof/);
+    expect(p).toMatch(/never invent pantry items, quantities, or saved recipes/);
+    expect(p).toMatch(/never report that call as saved/);
+    expect(p).toMatch(/soft-reserves/);
   });
 
-  it('planning contract: R1 several dishes per slot, each its own planMeals entry', () => {
+  it('the approval card IS the confirmation; no second confirmation in text', () => {
     const p = prompt();
-    expect(p).toMatch(/A meal slot may hold several dishes/);
-    expect(p).toMatch(/Every dish you proposed \(main, side, soup\) is its own planMeals entry with the same serving_date and meal_type/);
-    expect(p).toMatch(/Never merge dishes into one name/);
-    // Contradiction (ii) removed: no more discouraging a second dish in a slot.
-    expect(p).not.toMatch(/Prefer asking whether to keep both or pick one/);
-    expect(p).not.toMatch(/warn\*\* that the slot already has a meal/);
-    // Duplicates are reported from the ledger instead.
-    expect(p).toMatch(/existingInSlot/);
-    expect(p).toMatch(/same serving_date \+ meal_type/);
+    expect(p).toMatch(/the card IS the user's confirmation/);
+    expect(p).toMatch(/Never ask for confirmation again in text/);
+    expect(p).not.toMatch(/then ask whether to add it to the Calendar/);
   });
 
-  it('planning contract: R3 re-read the proposal, R4 never drop dishes, R5 options restate the full list', () => {
+  it('plan my meals & shopping list: 7-day plan + shopping list in one flow, empty pantry never blocks', () => {
     const p = prompt();
-    expect(p).toMatch(/re-read your last proposed plan; the `meals` array must contain every proposed dish for every day/);
-    expect(p).toMatch(/If you deviate, list the differences and ask first/);
-    expect(p).toMatch(/Never silently drop or substitute dishes/);
-    expect(p).toMatch(/"Create N new recipes" does not limit the plan to N dishes/);
-    expect(p).toMatch(/each option restates the full day-by-day dish list it will schedule/);
-  });
-
-  it('contradiction (i) resolved: propose with full list, confirm, then createRecipe + planMeals in one go', () => {
-    const p = prompt();
-    expect(p).toMatch(/give the full day-by-day dish list.*then ask whether to add it to the Calendar/);
-    expect(p).toMatch(/After the user confirms, continue in one go: createRecipe for each missing recipe, then call planMeals for ALL proposed dishes/);
-    expect(p).not.toMatch(/Orchestration/);
-  });
-
-  it('contradiction (iii) resolved: plan shortages vs ad-hoc shopping tool', () => {
-    const p = prompt();
-    expect(p).toMatch(/For plan shortages use addMealPlanShortagesToShoppingList/);
-    expect(p).toMatch(/use addItemsToShoppingList only for ad-hoc items the user names/);
-    expect(p).not.toMatch(/Offer shopping → addItemsToShoppingList/);
-  });
-
-  it('documents soft-reserve, pantry CRUD, and the planning tools', () => {
-    const p = prompt();
-    expect(p).toMatch(/updatePantryItems|removePantryItems/);
-    expect(p).toMatch(/soft-reserves|soft reserve/i);
-    expect(p).toMatch(/planMeals/);
-    expect(p).toMatch(/getMealPlanAvailability/);
+    expect(p).toMatch(/Plan my meals & shopping list/);
+    expect(p).toMatch(/full 7-day day-by-day dish list/);
     expect(p).toMatch(/addItemsToShoppingList/);
+    expect(p).toMatch(/Do not create a recipe per dish unless the user asks/);
+    expect(p).toMatch(/empty or sparse pantry never blocks anything/i);
+    expect(p).toMatch(/Ask at most one question/);
   });
 
-  it('per-meal shortage reporting lives in the prompt + getMealPlanAvailability description', () => {
+  it('preferences: getPreferences, allergies, dislikes, diet', () => {
     const p = prompt();
-    expect(p).toMatch(/per meal first/i);
-    const d = toolDescription('getMealPlanAvailability');
-    expect(d).toMatch(/Never put meal A's shortages under meal B/i);
-    expect(d).toMatch(/do not invent doubt/i);
-    expect(d).toMatch(/after the per-meal breakdown|combined cart/i);
-    expect(d).toMatch(/unit_mismatch/);
+    expect(p).toMatch(/Call getPreferences before suggesting or planning meals/);
+    expect(p).toMatch(/strictly honor allergies, dislikes and diet/);
   });
 
-  it('planMeals / addRecipeToMenu descriptions carry the slot and naming rules', () => {
-    const plan = toolDescription('planMeals');
-    expect(plan).toMatch(/one entry per dish \(main, side, soup\) with the same serving_date and meal_type/);
-    expect(plan).toMatch(/byDate/);
-    expect(plan).toMatch(/existingInSlot/);
+  it('planning rules kept in the prompt: save every dish, one definite dish, shortages, guests', () => {
+    const p = prompt();
+    expect(p).toMatch(/none dropped, merged or substituted/);
+    expect(p).toMatch(/never "X or Y"/);
+    expect(p).toMatch(/getMealPlanAvailability/);
+    expect(p).toMatch(/addMealPlanShortagesToShoppingList/);
+    expect(p).toMatch(/signup_required/);
+    expect(p).toMatch(/signing up saves them/);
+  });
+
+  it('documents conditionally_cookable, assumeBasicSeasonings, define_unit pointer', () => {
+    const p = prompt();
+    expect(p).toMatch(/conditionally_cookable/);
+    expect(p).toMatch(/never "fully cookable"/);
+    expect(p).toMatch(/assumeBasicSeasonings/);
+    expect(p).toMatch(/define_unit/);
+  });
+
+  it('requires updateRecipe for edits and keeps recipe units', () => {
+    const p = prompt();
+    expect(p).toMatch(/updateRecipe on its existing recipe_id/);
+    expect(p).toMatch(/keep the source\/user's units exactly/);
+    expect(p).toMatch(/Don't invent conversions/);
+  });
+
+  it('is much shorter than the previous prompt', () => {
+    expect(COOKING_ASSISTANT_SYSTEM_PROMPT.split(/\s+/).length).toBeLessThan(1100);
+  });
+});
+
+describe('tool descriptions carry the tool facts moved out of the prompt', () => {
+  it('planMeals: 28-entry cap, existingInSlot, one entry per dish', () => {
+    const d = toolDescription('planMeals');
+    expect(d).toMatch(/max 28 entries per call/);
+    expect(d).toMatch(/tell the user you are capping/);
+    expect(d).toMatch(/existingInSlot/);
+    expect(d).toMatch(/duplicates were kept and nothing was overwritten/);
+    expect(d).toMatch(/one entry per dish \(main, side, soup\) with the same serving_date and meal_type/);
     expect(toolDescription('addRecipeToMenu')).toMatch(/at least one/);
   });
 
-  it('requires getPreferences before plan and covers cap / units / non-food', () => {
-    const p = prompt();
-    expect(p).toMatch(/getPreferences/);
-    expect(p).toMatch(/Honor allergies/i);
-    expect(p).toMatch(/at most 28/i);
-    expect(p).toMatch(/Refuse non-food/i);
-    expect(p).toMatch(/unit_mismatch|Do not invent unit conversions/i);
-    expect(p).toMatch(/shopping list lines were removed/i);
+  it('suggestMealsFromPantry: define_unit card, re-run, conditionally_cookable', () => {
+    const d = toolDescription('suggestMealsFromPantry');
+    expect(d).toMatch(/define_unit/);
+    expect(d).toMatch(/call this tool again/);
+    expect(d).toMatch(/conditionally_cookable/);
+    expect(d).toMatch(/assumeBasicSeasonings/);
   });
 
-  it('documents conditionally_cookable and assumeBasicSeasonings', () => {
-    const p = prompt();
-    expect(p).toMatch(/assumeBasicSeasonings/);
-    expect(p).toMatch(/conditionally_cookable/);
-    expect(p).toMatch(/Never call these fully cookable|完全可煮/);
-    expect(p).toMatch(/missingMains|缺山藥/);
+  it('pantry tools describe add / delta / delete semantics', () => {
+    expect(toolDescription('addPantryItems')).toMatch(/positive quantities/);
+    expect(toolDescription('updatePantryItems')).toMatch(/delta/);
+    expect(toolDescription('removePantryItems')).toMatch(/Delete pantry items/);
   });
 
-  it('documents first-win paste list orchestration', () => {
-    const p = prompt();
-    expect(p).toMatch(/First-win paste list/i);
-    expect(p).toMatch(/addPantryItems/);
-    expect(p).toMatch(/createRecipe/);
-    expect(p).toMatch(/suggestMealsFromPantry/);
-    expect(p).toMatch(/paste a short fridge/i);
+  it('unit fields are a schema enum of the app units with the no-conversion rule', () => {
+    const json = JSON.stringify(COOKING_TOOLS);
+    expect(json).toContain('"enum":["g","kg","oz","lb","ml","l","tsp","tbsp","cup","pcs","clove","can","slice","stalk","bunch"]');
+    expect(json).toMatch(/never bottle|no bottle, carton, loaf, pack/);
+    expect(json).toMatch(/Do not invent unit conversions/);
   });
 
-  it('requires updateRecipe for edits and preserves recipe units', () => {
-    const p = prompt();
-    expect(p).toMatch(/updateRecipe/);
-    expect(p).toMatch(/cups\s*↔\s*ml|never convert cups/i);
-    expect(p).toMatch(/unit strings exactly/i);
-  });
-
-  it('documents value-first empty reply policy vs stock-dependent paste', () => {
-    const p = prompt();
-    expect(p).toMatch(/Empty or sparse kitchen — reply policy/i);
-    expect(p).toMatch(/Knowledge \/ principle \/ generic plan/i);
-    expect(p).toMatch(/answer first/i);
-    expect(p).toMatch(/Do \*\*not\*\* open with|must \*\*not\*\* cause refuse-first/i);
-    expect(p).toMatch(/規劃第一天副食品/);
-    expect(p).toMatch(/Stock-dependent/i);
-    expect(p).toMatch(/Ambiguous/i);
-    expect(p).toMatch(/short generic starter/i);
-    expect(p).toMatch(/value before homework/i);
-    expect(p).toMatch(/Never invent stock without approval|Never invent pantry/i);
-  });
-
-  it('does not require pantry items before planning; builds a shopping list instead', () => {
-    const p = prompt();
-    expect(p).toMatch(/do NOT refuse and do NOT ask the user to add ingredients first/);
-    expect(p).toMatch(/Empty pantry never blocks planning/);
-  });
-
-  it('documents define_unit card and re-suggest after conversion', () => {
-    const p = prompt();
-    expect(p).toMatch(/define_unit/);
-    expect(p).toMatch(/suggestMealsFromPantry.*again|call \*\*suggestMealsFromPantry\*\* again/i);
-  });
-
-  it('plans from ingredients in the user message without inventing quantities or conflicting pantries', () => {
-    const p = prompt();
-    expect(p).toMatch(/ephemeral pantry/i);
-    expect(p).toMatch(/Answer with the plan/i);
-    expect(p).toMatch(/Never invent quantities/i);
-    expect(p).toMatch(/two conflicting pantries/i);
-    expect(p).toMatch(/merge/i);
-  });
-
-  it('round 4: spoons of dry goods are converted by the app; plain "nothing short" wording', () => {
-    const p = prompt();
-    expect(p).toMatch(/never report such an item as short/i);
-    expect(p).toMatch(/you have all the ingredients you need/i);
-    expect(p).toMatch(/never write phrases like "0 recipes missing/i);
-  });
-
-  it('guests get a text-only plan on signup_required; round-3 wording restored', () => {
-    const p = prompt();
-    expect(p).toMatch(/signup_required/);
-    expect(p).toMatch(/inline shopping list/i);
-    expect(p).toMatch(/signing up saves it/i);
-    expect(p).toMatch(/simple budget/);
-    expect(p).toMatch(/generalSuggestions/);
-  });
-
-  it('keeps restored behaviour rules', () => {
-    const p = prompt();
-    expect(p).toContain(
-      'never ask about quantity, cuisine, or people when a default is possible',
-    );
-    expect(p).toContain(
-      'Do not silently skip the shopping offer when shortages exist.',
-    );
-    expect(p).toContain('(never bottle, carton, loaf, pack)');
-    expect(p).not.toContain('(conditionalSeasonings),.');
-  });
-
-  it('is clearly shorter than the previous ~13 KB prompt', () => {
-    expect(new TextEncoder().encode(prompt()).length).toBeLessThan(12_000);
+  it('getMealPlanAvailability keeps per-meal shortage rules', () => {
+    const d = toolDescription('getMealPlanAvailability');
+    expect(d).toMatch(/Never put meal A's shortages under meal B/i);
+    expect(d).toMatch(/unit_mismatch/);
   });
 });
 
@@ -257,23 +178,10 @@ describe('reply language', () => {
 
   it('tells the model short replies never switch the language and tool names/units follow it', () => {
     const p = prompt();
-    expect(p).toMatch(/Reply in the language named on the final "Reply language" line/);
-    expect(p).toMatch(/Short replies such as "A", "ok" or 「好」 never change it/);
-    expect(p).toMatch(/Tool argument name and unit strings MUST use that same language/i);
-    expect(p).toMatch(/Do not switch into Chinese examples/i);
-  });
-});
-
-describe('planMeals side dishes (no silent rotation)', () => {
-  it('tells the model to schedule every proposed dish day by day', () => {
-    const prompt = buildCookingAssistantSystemPrompt({
-      todayLocalDate: '2026-11-19',
-    });
-    // Same intent as the original wording, expressed by the rewritten prompt (R1/R3/R4).
-    expect(prompt).toMatch(/Every dish you proposed \(main, side, soup\) is its own planMeals entry/);
-    expect(prompt).toMatch(/Never merge dishes into one name/);
-    expect(prompt).toMatch(/Never silently drop or substitute dishes/);
-    expect(prompt).toMatch(/must contain every proposed dish for every day/);
+    expect(p).toMatch(/Reply in the language on the final "Reply language" line/);
+    expect(p).toMatch(/Short replies \("ok", 「好」\) never change it/);
+    expect(p).toMatch(/Tool argument names and units use that same language/);
+    expect(p).toMatch(/don't mix languages/);
   });
 });
 
@@ -304,15 +212,8 @@ describe('UI glossary', () => {
   });
 });
 
-describe("assume-don't-interrogate rule", () => {
-  it('tells the model to act on defaults and ask at most one question', () => {
-    const text = prompt();
-    expect(text).toMatch(/Assume, don't interrogate/);
-    expect(text).toMatch(/household size in getPreferences \(default 1 person\)/);
-    expect(text).toMatch(/at most ONE short question/);
-  });
-
-  it('references only tools that exist for adding ingredients', () => {
+describe('tools referenced by the prompt exist', () => {
+  it('has the shopping/plan/preferences tools', () => {
     const names = COOKING_TOOLS.map((t) => t.function.name);
     for (const tool of ['addItemsToShoppingList', 'addMealPlanShortagesToShoppingList', 'planMeals', 'createRecipe', 'getPreferences']) {
       expect(names).toContain(tool);
