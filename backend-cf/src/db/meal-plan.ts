@@ -631,6 +631,33 @@ export async function computeWeekAvailability(
   };
 }
 
+/**
+ * Heal legacy rows saved without a recipe_id (older planMeals runs): link them to the user's
+ * recipe of the same (normalized) name, in memory and in the DB. Rows that match nothing stay
+ * blank. Cheap no-op when every row is already linked.
+ */
+export async function backfillPlanRecipeIds(
+  db: D1Database,
+  userId: string,
+  rows: MealPlanRow[],
+): Promise<MealPlanRow[]> {
+  const blank = rows.filter((r) => !r.recipe_id?.trim());
+  if (blank.length === 0) return rows;
+  const recipes = await listRecipes(db, userId);
+  for (const row of blank) {
+    const hit = matchPlanRecipe(recipes, { recipe_id: null, meal_name: row.meal_name });
+    if (!hit) continue;
+    row.recipe_id = hit.id;
+    await db
+      .prepare(
+        `UPDATE meal_plans SET recipe_id = ? WHERE id = ? AND user_id = ? AND (recipe_id IS NULL OR recipe_id = '')`,
+      )
+      .bind(hit.id, row.id, userId)
+      .run();
+  }
+  return rows;
+}
+
 export function toMealPlanDto(row: MealPlanRow): MealPlanDto {
   return {
     id: row.id,

@@ -5,6 +5,7 @@ import type { AuthVariables } from '../middleware/auth';
 import { ErrorCodes } from '../lib/error-codes';
 import { requireAuth, requireNonGuest } from '../middleware/auth';
 import {
+  backfillPlanRecipeIds,
   computeWeekAvailability,
   confirmMealPlan,
   createMealPlan,
@@ -146,7 +147,11 @@ mealPlanRoutes.get('/api/meal-plan', async (c) => {
   if ((from && !DATE_RE.test(from)) || (to && !DATE_RE.test(to))) {
     return c.json(fail('from and to must be YYYY-MM-DD'), 400);
   }
-  const rows = await listMealPlans(c.env.DB, userId, c.req.query('query'), { from, to });
+  const rows = await backfillPlanRecipeIds(
+    c.env.DB,
+    userId,
+    await listMealPlans(c.env.DB, userId, c.req.query('query'), { from, to }),
+  );
   return c.json(ok(rows.map(toMealPlanDto)));
 });
 
