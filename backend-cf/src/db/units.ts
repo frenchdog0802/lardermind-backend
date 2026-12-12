@@ -368,6 +368,57 @@ export function normalizeToolQuantity(
   return { quantity: rawQuantity, unit };
 }
 
+// ---------------------------------------------------------------------------
+// Shopping hygiene: tap water is never shopped for; cooked rice is bought raw
+// ---------------------------------------------------------------------------
+
+const TAP_WATER_EN =
+  /^(?:(?:plain|tap|cold|cool|hot|warm|lukewarm|boiling|boiled|ice|iced|iced-cold|filtered|fresh|drinking)\s+)*water$/;
+const TAP_WATER_ZH = /^(?:冷|熱|热|溫|温|冰|開|开|清|自來|自来)?水$/;
+
+/** Plain tap water (water, cold water, ice water, boiling water, 水…); NOT coconut / sparkling water. */
+export function isTapWater(name: string | null | undefined): boolean {
+  const n = (name ?? '')
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/[,;.]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return n !== '' && (TAP_WATER_EN.test(n) || TAP_WATER_ZH.test(n));
+}
+
+const COOKED_RICE_ZH = /^(?:白飯|米飯|熟飯|白饭|米饭|熟饭|飯|饭)$/;
+
+/**
+ * A cooked-rice / cooked-staple shopping line becomes the raw staple using the cooked/dry
+ * ratio (600 g cooked rice -> 200 g rice). Returns null when the item is not cooked, or the
+ * unit is a count unit (no safe conversion).
+ */
+export function cookedToRawItem(
+  name: string,
+  quantity: number,
+  unit: string,
+): { name: string; quantity: number; unit: string } | null {
+  const zhRice = COOKED_RICE_ZH.test(name.trim());
+  if (!zhRice && cookState(name) !== 'cooked') return null;
+  const kind = unitKind(unit);
+  if (kind !== 'weight' && kind !== 'volume') return null;
+  const rawName = zhRice
+    ? '米'
+    : name
+        .replace(/\([^)]*\)/g, ' ')
+        .split(/\s+/)
+        .filter((t) => t && !COOKED_TOKENS.has(t.toLowerCase().replace(/[,;]/g, '')))
+        .join(' ')
+        .trim();
+  const factor = zhRice ? 1 / 3 : cookedStateFactor(name, rawName);
+  if (kind === 'weight') return { name: rawName, quantity: Math.round(quantity * factor * 10) / 10, unit };
+  const grams = convertQty(quantity, unit, 'g', 'rice');
+  if (grams == null) return null;
+  return { name: rawName, quantity: Math.round(grams * factor * 10) / 10, unit: 'g' };
+}
+
 const ROUND_UP_COUNT_UNITS = new Set(['pcs', 'clove', 'can', 'slice', 'stalk', 'bunch']);
 
 function clean(n: number): number {

@@ -1,0 +1,3 @@
+# Bug: shopping lists contain tap water and cooked rice
+P2. Expected: no tap water (water, cold/ice/boiling water, 水; NOT coconut/sparkling water); cooked rice becomes raw rice via the cooked/dry ratio (600 g cooked -> 200 g rice).
+RCA: shortagesToShoppingItems / addItemsToShoppingList / allocateIngredientsAgainstPool had no hygiene step. Fix: `isTapWater` + `cookedToRawItem` (db/units.ts); applied in shortage->shopping mapping, addItemsToShoppingList and the pool allocation (tap water is never a shortage). Results report skipped reason `tap_water` and `converted`. Tests: shortage-skips.sqlite.test.ts.

@@ -12,6 +12,7 @@ import {
   canonicalUnit,
   convertQtyBetweenItems,
   ingredientNameKey,
+  isTapWater,
   namesMatch,
 } from './units';
 
@@ -114,6 +115,8 @@ export type WeekAvailabilityResult = {
   weekShortages: MealConfirmShortage[];
   /** Ingredient names the pantry fully covers (not in weekShortages). */
   coveredByPantry: string[];
+  /** Tap-water ingredients of planned meals (ignored). */
+  tapWater: string[];
   /** Active meals whose needs could not be computed (they add nothing to the shortages). */
   unresolvedMeals: UnresolvedMeal[];
 };
@@ -145,6 +148,8 @@ export type AllocateAgainstPoolResult = {
   shortages: MealConfirmShortage[];
   /** Ingredient names fully covered by the pantry (nothing to buy). */
   covered?: string[];
+  /** Tap-water ingredients (never short, never shopped for). */
+  tapWater?: string[];
 };
 
 /**
@@ -356,7 +361,12 @@ export function allocateIngredientsAgainstPool(
 
   const shortages: MealConfirmShortage[] = [];
   const covered: string[] = [];
+  const tapWater: string[] = [];
   for (const ing of ingredients ?? []) {
+    if (isTapWater(ing.name)) {
+      tapWater.push(ing.name);
+      continue;
+    }
     const needed = quantityFromRow(ing.quantity);
     const unit = ing.unit ?? 'pcs';
     const lots = findPoolEntries(pool, ing);
@@ -417,6 +427,7 @@ export function allocateIngredientsAgainstPool(
     status: shortages.length > 0 ? 'short' : 'ok',
     shortages,
     covered,
+    tapWater,
   };
 }
 
@@ -568,6 +579,7 @@ export async function computeWeekAvailability(
   );
   const shortfallLists: MealConfirmShortage[][] = [];
   const covered = new Map<string, string>();
+  const tapWater = new Set<string>();
   const unresolvedMeals: UnresolvedMeal[] = [];
 
   for (const plan of plans) {
@@ -605,6 +617,7 @@ export async function computeWeekAvailability(
       shortfallLists.push(result.shortages);
     }
     for (const name of result.covered ?? []) covered.set(nameKey(name), name);
+    for (const name of result.tapWater ?? []) tapWater.add(name);
   }
 
   const weekShortages = aggregateWeekShortages(shortfallLists);
@@ -613,6 +626,7 @@ export async function computeWeekAvailability(
     meals,
     weekShortages,
     coveredByPantry: [...covered].filter(([k]) => !short.has(k)).map(([, n]) => n),
+    tapWater: [...tapWater],
     unresolvedMeals,
   };
 }

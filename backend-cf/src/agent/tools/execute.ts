@@ -52,6 +52,8 @@ import {
   normalizeToolUnit,
   parseHouseholdSize,
   roundKitchenQuantity,
+  isTapWater,
+  cookedToRawItem,
 } from '../../db/units';
 import {
   convertQuantity,
@@ -172,20 +174,55 @@ const PLAN_MEALS_MAX = PLAN_MEALS_MAX_ENTRIES;
 /** Serving size stated on planned recipes when preferences do not say. */
 const DEFAULT_SERVINGS = 2;
 
-/** Map availability shortages to shopping-list item inputs. */
-export function shortagesToShoppingItems(
-  shortages: MealConfirmShortage[],
-): Array<{ name: string; quantity: number; unit: string }> {
-  const out: Array<{ name: string; quantity: number; unit: string }> = [];
+type ShoppingItem = { name: string; quantity: number; unit: string };
+type ShoppingHygiene = {
+  items: ShoppingItem[];
+  skipped: Array<{ name: string; reason: 'tap_water' }>;
+  converted: Array<{ from: string; to: string }>;
+};
+
+/** Drop tap water and turn cooked rice / staples into the raw item to buy. */
+function shoppingHygiene(input: ShoppingItem[]): ShoppingHygiene {
+  const out: ShoppingHygiene = { items: [], skipped: [], converted: [] };
+  for (const item of input) {
+    if (isTapWater(item.name)) {
+      out.skipped.push({ name: item.name, reason: 'tap_water' });
+      continue;
+    }
+    const raw = cookedToRawItem(item.name, item.quantity, item.unit);
+    if (raw) {
+      out.converted.push({
+        from: `${item.name} ${item.quantity} ${item.unit}`,
+        to: `${raw.name} ${raw.quantity} ${raw.unit}`,
+      });
+      out.items.push(raw);
+    } else {
+      out.items.push(item);
+    }
+  }
+  return out;
+}
+
+function shortagesToShoppingDetailed(shortages: MealConfirmShortage[]): ShoppingHygiene {
+  const wanted: ShoppingItem[] = [];
   for (const s of shortages) {
     const name = s.name?.trim();
     if (!name) continue;
     const qty = Number.isFinite(s.needed) ? Math.max(0, s.needed) : 0;
     if (qty <= 0) continue;
     const norm = normalizeToolQuantity(name, qty, s.unit);
-    out.push({ name, quantity: roundKitchenQuantity(norm.quantity, norm.unit, 'up'), unit: norm.unit });
+    wanted.push({ name, quantity: norm.quantity, unit: norm.unit });
   }
-  return out;
+  const h = shoppingHygiene(wanted);
+  h.items = h.items.map((i) => ({ ...i, quantity: roundKitchenQuantity(i.quantity, i.unit, 'up') }));
+  return h;
+}
+
+/** Map availability shortages to shopping-list item inputs (no tap water; cooked rice as raw rice). */
+export function shortagesToShoppingItems(
+  shortages: MealConfirmShortage[],
+): Array<{ name: string; quantity: number; unit: string }> {
+  return shortagesToShoppingDetailed(shortages).items;
 }
 
 const SKIP_REASON_TEXT: Record<string, string> = {
@@ -240,7 +277,8 @@ async function executeAddMealPlanShortages(
     };
   }
   const week = await computeWeekAvailability(db, userId, from, to);
-  const wanted = shortagesToShoppingItems(week.weekShortages);
+  const hygiene = shortagesToShoppingDetailed(week.weekShortages);
+  const wanted = hygiene.items;
   const existing = (await listShoppingListItems(db, userId)).filter(
     (r) => r.checked === 0,
   );
@@ -277,6 +315,9 @@ async function executeAddMealPlanShortages(
   // Everything not added is reported with a reason, so a reply can never claim
   // "all already on your list" for items the pantry covers or that could not be computed.
   for (const name of week.coveredByPantry) skipped.push({ name, reason: 'covered_by_pantry' });
+  for (const name of new Set([...week.tapWater, ...hygiene.skipped.map((s) => s.name)])) {
+    skipped.push({ name, reason: 'tap_water' });
+  }
   for (const m of week.unresolvedMeals) {
     skipped.push({ name: m.meal_name, reason: m.reason, meal_name: m.meal_name });
   }
@@ -290,6 +331,7 @@ async function executeAddMealPlanShortages(
       totalCount,
       skipped,
       summary: skippedSummary(created.length, skipped),
+      ...(hygiene.converted.length ? { converted: hygiene.converted } : {}),
       note: 'Only missing quantities (needed minus on hand) were added.',
     }),
     cardType,
@@ -1165,7 +1207,8 @@ export async function executeTool(
       return executeRemovePantryItems(db, userId, args);
     case 'addItemsToShoppingList': {
       // Shopping quantities round UP so the user never under-buys.
-      const items = itemListFromArgs(args).map((i) => ({
+      const hygiene = shoppingHygiene(itemListFromArgs(args));
+      const items = hygiene.items.map((i) => ({
         ...i,
         quantity: roundKitchenQuantity(i.quantity, i.unit, 'up'),
       }));
@@ -1188,6 +1231,8 @@ export async function executeTool(
           mergedCount,
           addedCount: created.length,
           totalCount,
+          ...(hygiene.skipped.length ? { skipped: hygiene.skipped } : {}),
+          ...(hygiene.converted.length ? { converted: hygiene.converted } : {}),
           note: `addedCount = lines added or merged by this call; totalCount = all lines now on the list. State these numbers exactly.`,
         }),
         cardType,

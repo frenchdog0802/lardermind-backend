@@ -138,3 +138,55 @@ describe('skipped reasons are reported (never a bare "all already on your list")
     expect(r.summary).toContain('Everything needed is already on the list.');
   });
 });
+
+describe('tap water and cooked rice on shopping lists', () => {
+  it('isTapWater only matches plain water', async () => {
+    const { isTapWater } = await import('../../db/units');
+    for (const n of ['water', 'Water', 'cold water', 'Ice water', 'boiling water', 'Water (for boiling)', '水', '冷水', '熱水']) {
+      expect(isTapWater(n), n).toBe(true);
+    }
+    for (const n of ['coconut water', 'sparkling water', 'rose water', 'water chestnut', '椰子水', 'watermelon']) {
+      expect(isTapWater(n), n).toBe(false);
+    }
+  });
+
+  it('shortage step skips tap water (reported) and converts cooked rice to raw rice', async () => {
+    const { db } = await setup();
+    await plan(
+      db,
+      [
+        { name: 'Water', quantity: 500, unit: 'ml' },
+        { name: 'Coconut water', quantity: 200, unit: 'ml' },
+        { name: 'Cooked rice', quantity: 600, unit: 'g' },
+        { name: 'Lemon', quantity: 1, unit: 'pcs' },
+      ],
+      'Rice bowl',
+    );
+    const r = (await add(db)) as Awaited<ReturnType<typeof add>> & {
+      items: Array<{ name: string; quantity: number; unit: string }>;
+      converted?: Array<{ from: string; to: string }>;
+    };
+    expect(names(r)).toEqual(['Coconut water', 'Lemon', 'rice']);
+    const rice = r.items.find((i) => i.name === 'rice')!;
+    expect([rice.quantity, rice.unit]).toEqual([200, 'g']);
+    expect(r.skipped).toEqual([{ name: 'Water', reason: 'tap_water' }]);
+    expect(r.converted).toEqual([{ from: 'Cooked rice 600 g', to: 'rice 200 g' }]);
+  });
+
+  it('addItemsToShoppingList applies the same rules', async () => {
+    const { db } = await setup();
+    const res = JSON.parse(
+      (await executeTool(db, U, 'addItemsToShoppingList', {
+        items: [
+          { name: 'cold water', quantity: 1, unit: 'l' },
+          { name: 'cooked rice', quantity: 450, unit: 'g' },
+          { name: 'Eggs', quantity: 6, unit: 'pcs' },
+        ],
+      })).content,
+    );
+    expect(res.items.map((i: { name: string }) => i.name).sort()).toEqual(['Eggs', 'rice']);
+    expect(res.skipped).toEqual([{ name: 'cold water', reason: 'tap_water' }]);
+    const list = await listShoppingListItems(db, U);
+    expect(list.find((i) => i.name === 'rice')?.quantity).toBe('150');
+  });
+});
