@@ -1,4 +1,5 @@
 import { nowUnixSeconds } from '../lib/time';
+import { ensureUncategorizedFolder } from './folder';
 import { selectInChunks, type PageParams } from './sql-utils';
 
 export type RecipeRow = {
@@ -221,10 +222,11 @@ export async function createRecipe(
 ): Promise<RecipeDto> {
   const id = crypto.randomUUID();
   const now = nowUnixSeconds();
+  const folderId = input.folder_id?.trim() || (await ensureUncategorizedFolder(db, userId));
   const row: RecipeRow = {
     id,
     user_id: userId,
-    folder_id: input.folder_id ?? null,
+    folder_id: folderId,
     meal_name: input.meal_name,
     instructions: instructionsToText(input.instructions),
     image_url: input.image_url ?? null,
@@ -339,6 +341,17 @@ export async function deleteRecipe(
   return (result.meta?.changes ?? 0) > 0;
 }
 
+/** Rows with NULL/'' folder_id (older recipes) are shown in the Uncategorized folder. */
+export async function withDefaultFolder(
+  db: D1Database,
+  userId: string,
+  rows: RecipeRow[],
+): Promise<RecipeRow[]> {
+  if (!rows.some((r) => !r.folder_id)) return rows;
+  const folderId = await ensureUncategorizedFolder(db, userId);
+  return rows.map((r) => (r.folder_id ? r : { ...r, folder_id: folderId }));
+}
+
 export async function getRecipeDto(
   db: D1Database,
   userId: string,
@@ -346,6 +359,7 @@ export async function getRecipeDto(
 ): Promise<RecipeDto | null> {
   const row = await getRecipe(db, userId, id);
   if (!row) return null;
+  const [withFolder] = await withDefaultFolder(db, userId, [row]);
   const ingredients = await listRecipeIngredientRows(db, id);
-  return toRecipeDto(row, ingredients);
+  return toRecipeDto(withFolder!, ingredients);
 }

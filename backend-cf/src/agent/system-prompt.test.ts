@@ -54,7 +54,11 @@ describe('buildCookingAssistantSystemPrompt', () => {
     expect(p).toMatch(/call the tool — don't just describe the change/);
     expect(p).toMatch(/only if a tool result shows it/);
     expect(p).toMatch(/Report errors, truncation, or partial counts exactly/);
-    expect(p).toMatch(/successful tool\/card result in the conversation is proof/);
+    expect(p).toMatch(/notes in history are ground truth/);
+    expect(p).toMatch(/never retract a correct answer/);
+    expect(p).toMatch(/Say "saved" only after a success tool result/);
+    expect(p).toMatch(/do not re-add items/);
+    expect(p).toMatch(/getShoppingList/);
     expect(p).toMatch(/never invent pantry items, quantities, or saved recipes/);
     expect(p).toMatch(/never report that call as saved/);
     expect(p).toMatch(/soft-reserves/);
@@ -70,9 +74,10 @@ describe('buildCookingAssistantSystemPrompt', () => {
   it('plan my meals & shopping list: 7-day plan + shopping list in one flow, empty pantry never blocks', () => {
     const p = prompt();
     expect(p).toMatch(/Plan my meals & shopping list/);
-    expect(p).toMatch(/full 7-day day-by-day dish list/);
+    expect(p).toMatch(/full day-by-day dish list/);
     expect(p).toMatch(/addItemsToShoppingList/);
-    expect(p).toMatch(/Do not create a recipe per dish unless the user asks/);
+    expect(p).toMatch(/always 7 days of dinners starting today/);
+    expect(p).toMatch(/also saves each dish as a recipe/);
     expect(p).toMatch(/empty or sparse pantry never blocks anything/i);
     expect(p).toMatch(/Ask at most one question/);
   });

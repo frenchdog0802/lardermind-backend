@@ -23,6 +23,7 @@ describe('guest tool allowlist', () => {
         'createRecipe',
         'getPreferences',
         'getRecipeDetails',
+        'getShoppingList',
         'listMyRecipes',
         'listPantry',
         'suggestMealsFromPantry',

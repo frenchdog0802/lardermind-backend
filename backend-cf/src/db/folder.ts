@@ -126,6 +126,23 @@ export async function ensureDefaultFolders(
   return [...existing, ...created];
 }
 
+export const UNCATEGORIZED_FOLDER_NAME = 'Uncategorized';
+
+/** The user's "Uncategorized" folder id (case-insensitive name match); created when missing. */
+export async function ensureUncategorizedFolder(
+  db: D1Database,
+  userId: string,
+): Promise<string> {
+  const row = await db
+    .prepare(
+      `SELECT id FROM folders WHERE user_id = ? AND LOWER(TRIM(name)) = ? ORDER BY created_at ASC LIMIT 1`,
+    )
+    .bind(userId, UNCATEGORIZED_FOLDER_NAME.toLowerCase())
+    .first<{ id: string }>();
+  if (row?.id) return row.id;
+  return (await createFolder(db, userId, { name: UNCATEGORIZED_FOLDER_NAME })).id;
+}
+
 export async function updateFolder(
   db: D1Database,
   userId: string,

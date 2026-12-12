@@ -236,15 +236,18 @@ async function executeAddMealPlanShortages(
   }
 
   const cardType = TOOL_CARD_TYPES.addMealPlanShortagesToShoppingList!;
+  const totalCount = (await listShoppingListItems(db, userId)).length;
   return {
     content: JSON.stringify({
       items: created,
       mergedCount,
+      addedCount: created.length,
+      totalCount,
       skipped,
       note: 'Only missing quantities (needed minus on hand) were added.',
     }),
     cardType,
-    cardData: { items: created, itemsAdded: created.length, mergedCount },
+    cardData: { items: created, itemsAdded: created.length, mergedCount, totalCount },
   };
 }
 
@@ -774,6 +777,8 @@ async function executePlanMeals(
   const created: ReturnType<typeof toMealPlanDto>[] = [];
   const errors: Array<{ index: number; error: string }> = [];
   const recipesCache: { rows?: RecipeRow[] } = {};
+  const linkedIds = new Set<string>();
+  const createdRecipeIds = new Set<string>();
   const existingInSlot = await existingNamesInSlots(db, userId, slice);
 
   for (let i = 0; i < slice.length; i++) {
@@ -817,6 +822,36 @@ async function executePlanMeals(
       );
       if (linked) recipeId = linked.id;
     }
+    if (recipeId) {
+      if (!createdRecipeIds.has(recipeId)) linkedIds.add(recipeId);
+    } else {
+      // Planning auto-saves the dish as a recipe (Uncategorized) so it is linked on the calendar.
+      try {
+        const steps = obj.steps ?? obj.instructions;
+        const recipe = await createRecipe(db, userId, {
+          meal_name: mealName,
+          instructions: Array.isArray(steps)
+            ? steps.map((x) => String(x))
+            : asString(steps),
+          ingredients: ingredientInputsFromArgs(obj),
+        });
+        recipeId = recipe.id;
+        createdRecipeIds.add(recipe.id);
+        recipesCache.rows?.push({
+          id: recipe.id,
+          user_id: userId,
+          folder_id: recipe.folder_id,
+          meal_name: recipe.meal_name,
+          instructions: '',
+          image_url: null,
+          image_public_id: null,
+          created_at: null,
+          updated_at: null,
+        });
+      } catch {
+        // Recipe is best-effort; the meal itself is still scheduled below.
+      }
+    }
     try {
       const row = await createMealPlan(db, userId, {
         meal_type: mealType,
@@ -851,6 +886,8 @@ async function executePlanMeals(
       // Ledger: report only what is listed here as scheduled.
       requested: raw.length,
       createdCount: created.length,
+      recipesCreated: createdRecipeIds.size,
+      recipesLinked: linkedIds.size,
       byDate,
       existingInSlot,
       savedBySlot: perSlot,
@@ -867,6 +904,8 @@ async function executePlanMeals(
     cardData: {
       mealsScheduled: created.length,
       mealsRequested: raw.length,
+      recipesCreated: createdRecipeIds.size,
+      recipesLinked: linkedIds.size,
       byDate,
       meals: mealsCard,
       ...(created[0] ? mealPlanUpdatedCardData(created[0]) : {}),
@@ -1023,15 +1062,31 @@ export async function executeTool(
         created.push(toShoppingListItemDto(row));
       }
       const cardType = TOOL_CARD_TYPES.addItemsToShoppingList!;
+      const totalCount = (await listShoppingListItems(db, userId)).length;
       return {
-        content: JSON.stringify({ items: created, mergedCount }),
+        content: JSON.stringify({
+          items: created,
+          mergedCount,
+          addedCount: created.length,
+          totalCount,
+          note: `addedCount = lines added or merged by this call; totalCount = all lines now on the list. State these numbers exactly.`,
+        }),
         cardType,
         cardData: {
           items: created,
           itemsAdded: created.length,
           mergedCount,
+          totalCount,
         },
       };
+    }
+    case 'getShoppingList': {
+      const rows = await listShoppingListItems(db, userId);
+      const items = rows.map((r) => {
+        const d = toShoppingListItemDto(r);
+        return { name: d.name, quantity: d.quantity, unit: d.unit, checked: d.checked };
+      });
+      return { content: JSON.stringify({ items, totalCount: items.length }) };
     }
     case 'createRecipe': {
       const mealName = asString(args.meal_name).trim();

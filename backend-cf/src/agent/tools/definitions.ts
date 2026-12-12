@@ -66,6 +66,15 @@ export const COOKING_TOOLS: LlmToolDefinition[] = [
   {
     type: 'function',
     function: {
+      name: 'getShoppingList',
+      description:
+        'Read-only: the current shopping list. Returns items (name, quantity, unit, checked) and totalCount. Use it to answer questions about the list or before claiming what is on it.',
+      parameters: { type: 'object', properties: {}, additionalProperties: false },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'getPreferences',
       description: 'Get user cooking preferences.',
       parameters: { type: 'object', properties: {}, additionalProperties: false },
@@ -188,7 +197,7 @@ export const COOKING_TOOLS: LlmToolDefinition[] = [
     function: {
       name: 'addItemsToShoppingList',
       description:
-        'Add ad-hoc items the user names to the shopping list (requires approval). For missing meal-plan ingredients use addMealPlanShortagesToShoppingList instead. Use name/unit in the same language as the user message.',
+        'Add ad-hoc items the user names to the shopping list (requires approval). Result has addedCount and totalCount: quote them exactly. For missing meal-plan ingredients use addMealPlanShortagesToShoppingList instead. Use name/unit in the same language as the user message.',
       parameters: {
         type: 'object',
         properties: {
@@ -329,7 +338,7 @@ export const COOKING_TOOLS: LlmToolDefinition[] = [
     function: {
       name: 'planMeals',
       description:
-        'Schedule multiple dishes on the calendar (requires approval). Prefer over repeated addRecipeToMenu for multi-day plans. A slot may hold several dishes: add one entry per dish (main, side, soup) with the same serving_date and meal_type; never merge dishes into one name. Include every dish of the plan (max 28 entries per call; if more is requested, tell the user you are capping and never claim a full calendar write). Create missing recipes first if you want them linked. Result: created (saved rows), createdCount, requested, byDate {date: {meal_type: names}}, existingInSlot (meals already in those slots before this call; if non-empty tell the user duplicates were kept and nothing was overwritten), errors, truncated — report only what is in created/byDate and name anything not saved. Does not deduct pantry; soft-reserves only.',
+        'Schedule multiple dishes on the calendar (requires approval). Prefer over repeated addRecipeToMenu for multi-day plans. A slot may hold several dishes: add one entry per dish (main, side, soup) with the same serving_date and meal_type; never merge dishes into one name. Include every dish of the plan (max 28 entries per call; if more is requested, tell the user you are capping and never claim a full calendar write). Each dish is saved as a recipe on approval (linked to an existing recipe with the same name, else created in Uncategorized), so include ingredients and steps per dish. Result: recipesCreated, recipesLinked, created (saved rows), createdCount, requested, byDate {date: {meal_type: names}}, existingInSlot (meals already in those slots before this call; if non-empty tell the user duplicates were kept and nothing was overwritten), errors, truncated — report only what is in created/byDate and name anything not saved. Does not deduct pantry; soft-reserves only.',
       parameters: {
         type: 'object',
         properties: {
@@ -355,6 +364,24 @@ export const COOKING_TOOLS: LlmToolDefinition[] = [
                   description: 'YYYY-MM-DD',
                 },
                 recipe_id: { type: 'string' },
+                ingredients: {
+                  type: 'array',
+                  description: 'Recipe ingredients of this dish (saved as a recipe).',
+                  items: {
+                    type: 'object',
+                    properties: {
+                      name: { type: 'string' },
+                      quantity: { type: 'number' },
+                      unit: { type: 'string', enum: UNIT_ENUM },
+                    },
+                    required: ['name', 'unit'],
+                  },
+                },
+                steps: {
+                  type: 'array',
+                  description: 'Cooking steps of this dish.',
+                  items: { type: 'string' },
+                },
               },
               required: ['meal_name', 'meal_type', 'serving_date'],
             },
