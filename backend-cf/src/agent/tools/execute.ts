@@ -52,6 +52,7 @@ import {
   normalizeToolUnit,
   parseHouseholdSize,
   roundKitchenQuantity,
+  roundDisplayQuantity,
   isTapWater,
   cookedToRawItem,
 } from '../../db/units';
@@ -1070,7 +1071,7 @@ async function executePlanMeals(
   };
 }
 
-export async function executeTool(
+async function executeToolRaw(
   db: D1Database,
   userId: string,
   name: string,
@@ -1416,4 +1417,46 @@ export async function executeTool(
         content: JSON.stringify({ error: `Unknown tool: ${name}` }),
       };
   }
+}
+
+const DISPLAY_QTY_KEYS = new Set([
+  'quantity', 'on_hand', 'reserved', 'available', 'needed', 'have', 'missing_quantity',
+  'shortage', 'short', 'previous_quantity', 'deducted', 'remaining', 'delta',
+]);
+
+/** Round quantities next to a `unit` to display precision, recursively (display only). */
+export function roundQuantitiesForDisplay<T>(value: T): T {
+  if (Array.isArray(value)) return value.map((v) => roundQuantitiesForDisplay(v)) as T;
+  if (!value || typeof value !== 'object') return value;
+  const obj = value as Record<string, unknown>;
+  const unit = typeof obj.unit === 'string' ? obj.unit : typeof obj.needUnit === 'string' ? obj.needUnit : null;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    out[k] =
+      unit !== null && DISPLAY_QTY_KEYS.has(k) && typeof v === 'number'
+        ? roundDisplayQuantity(v, unit)
+        : roundQuantitiesForDisplay(v);
+  }
+  return out as T;
+}
+
+/** Runs a tool; quantities in the model-visible content and card data are display-rounded. */
+export async function executeTool(
+  db: D1Database,
+  userId: string,
+  name: string,
+  args: Record<string, unknown>,
+): Promise<ToolExecResult> {
+  const result = await executeToolRaw(db, userId, name, args);
+  let content = result.content;
+  try {
+    content = JSON.stringify(roundQuantitiesForDisplay(JSON.parse(result.content)));
+  } catch {
+    // not JSON: leave as is
+  }
+  return {
+    ...result,
+    content,
+    ...(result.cardData ? { cardData: roundQuantitiesForDisplay(result.cardData) } : {}),
+  };
 }

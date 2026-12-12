@@ -34,7 +34,7 @@ describe('normalizeChatLanguage', () => {
   });
 
   it('resolves an explicit new-language tag over detection', () => {
-    expect(resolveChatLanguage('fr', ['Plan five dinners'])).toBe('fr');
+    expect(resolveChatLanguage('fr', ['Planifie cinq dîners'])).toBe('fr');
     expect(resolveChatLanguage('ja-JP', ['幫我規劃晚餐'])).toBe('ja');
   });
 
@@ -85,9 +85,22 @@ describe('detectConversationLanguage', () => {
 });
 
 describe('resolveChatLanguage', () => {
-  it('an explicit client language wins over detection', () => {
-    expect(resolveChatLanguage('zh-TW', ['Plan five dinners'])).toBe('zh');
-    expect(resolveChatLanguage('en-US', ['幫我規劃晚餐'])).toBe('en');
+  it('the latest message language beats the UI language (stale en never overrides Chinese)', () => {
+    expect(resolveChatLanguage('en', ['幫我規劃本週晚餐'])).toBe('zh');
+    expect(resolveChatLanguage('en-US', ['幫我規劃晚餐'])).toBe('zh');
+    expect(resolveChatLanguage('zh-TW', ['Plan five dinners'])).toBe('en');
+  });
+
+  it('short replies keep the earlier conversation language, else the UI language', () => {
+    expect(resolveChatLanguage('en', ['幫我規劃本週晚餐', 'ok'])).toBe('zh');
+    expect(resolveChatLanguage('en', ['幫我規劃本週晚餐', '好'])).toBe('zh');
+    expect(resolveChatLanguage('zh-TW', ['ok'])).toBe('zh');
+    expect(resolveChatLanguage(undefined, ['ok'])).toBe('en');
+  });
+
+  it('Latin text in an es/fr/de UI keeps the UI language', () => {
+    expect(resolveChatLanguage('es', ['Planifica la cena de esta semana'])).toBe('es');
+    expect(resolveChatLanguage('ja', ['今週の夕食を計画して'])).toBe('ja');
   });
 
   it('absent or invalid field falls back to the conversation', () => {

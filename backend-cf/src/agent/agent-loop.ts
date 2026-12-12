@@ -48,7 +48,7 @@ import { COOKING_TOOLS, cookingToolsForGuest } from './tools/definitions';
 import { GUEST_TOOL_ALLOWLIST, isGuestAllowedTool } from './tools/guest-allowlist';
 import { aggregateCard, type ToolCardEvent } from './tools/cards';
 import { executeTool, type ToolExecResult } from './tools/execute';
-import { isMutatingTool, toPendingTools } from './tools/hitl';
+import { isMutatingTool, toPendingToolsWithContext } from './tools/hitl';
 import {
   RETRY_ANSWER_LINE,
   historyHasEvidence,
@@ -56,7 +56,8 @@ import {
   looksLikeSelfRetraction,
   stripRetractionSentences,
   LeakedNoteStreamFilter,
-  stripLeakedNotes,
+  cleanModelText,
+  LeadingMetaStreamFilter,
   summarizeToolRuns,
   withToolsRun,
 } from './tool-runs';
@@ -83,6 +84,7 @@ import { looksLikeMealPlanRequest } from './tools/plan-intent';
 import { isGuestUserRow } from '../db/guests';
 import {
   detectConversationLanguage,
+  detectMessageLanguage,
   normalizeChatLanguage,
   resolveChatLanguage,
   t,
@@ -318,7 +320,7 @@ export async function guardReplyText(
 ): Promise<{ text: string; replaced: boolean }> {
   const forced = challenge.forced ?? null;
   const fallback = 'Sorry, I could not generate a reply. Please try again.';
-  const cleaned = stripLeakedNotes(text) || (forced ? forced.template : fallback);
+  const cleaned = cleanModelText(text) || (forced ? forced.template : fallback);
   if (!looksLikeSelfRetraction(cleaned) || !(challenge.challenged || historyHasEvidence(messages))) {
     return { text: cleaned, replaced: false };
   }
@@ -335,7 +337,7 @@ export async function guardReplyText(
         },
       ],
     });
-    retried = stripLeakedNotes(retry.content ?? '');
+    retried = cleanModelText(retry.content ?? '');
     if (retried && !looksLikeSelfRetraction(retried)) return { text: retried, replaced: true };
   } catch {
     // fall through to the deterministic cleanup
@@ -540,6 +542,7 @@ async function runToolLoopInner(
     // (pre-tool text, a nudge draft, a failed partial stream) it starts with a separator token.
     let needSeparator = streamedAny;
     const noteFilter = new LeakedNoteStreamFilter();
+    const metaFilter = new LeadingMetaStreamFilter();
     // Status messages already sent early (tool_use block start), so they are not repeated.
     const earlyStatus = new Set<string>();
     const result = await complete({
@@ -562,7 +565,7 @@ async function runToolLoopInner(
         ? {
             onTextDelta: (raw: string) => {
               // Hold back anything that may be the start of an internal bookkeeping note.
-              const text = noteFilter.push(raw);
+              const text = metaFilter.push(noteFilter.push(raw));
               if (!text) return;
               if (needSeparator) {
                 needSeparator = false;
@@ -575,12 +578,25 @@ async function runToolLoopInner(
             // follows after a separator.
             onTextReset: () => {
               noteFilter.reset();
+              metaFilter.reset();
               needSeparator = streamedAny;
             },
           }
         : {}),
     });
     toolChoice = 'auto';
+    {
+      // End of the round: release any held-back opening that turned out not to be meta.
+      const rest = hooks?.onTextDelta ? metaFilter.flush() : '';
+      if (rest) {
+        if (needSeparator) {
+          needSeparator = false;
+          hooks?.onTextDelta?.('\n\n');
+        }
+        streamedAny = true;
+        hooks?.onTextDelta?.(rest);
+      }
+    }
 
     if (result.toolCalls.length === 0) {
       if (mutatingIntent && cardEvents.length === 0) {
@@ -592,7 +608,7 @@ async function runToolLoopInner(
         }
         // Prefer drafted text for false-positive mutation intent (planning replies).
         // Hard-fallback when empty or when the model falsely claims a write succeeded.
-        const drafted = stripLeakedNotes(result.content);
+        const drafted = cleanModelText(result.content);
         const message =
           !drafted || looksLikeFalseMutationSuccess(drafted)
             ? MUTATION_NO_TOOL_FALLBACK
@@ -665,7 +681,7 @@ async function runToolLoopInner(
         createdAt,
         interruptId: crypto.randomUUID(),
         expiresAt: createdAt + HITL_PENDING_TTL_SECONDS,
-        pendingTools: toPendingTools(toolCalls, language),
+        pendingTools: await toPendingToolsWithContext(db, userId, toolCalls, language),
         toolCalls: toolCalls.map((tc) => ({
           id: tc.id,
           name: tc.name,
@@ -806,7 +822,7 @@ async function continueAfterApproval(
         createdAt,
         interruptId: crypto.randomUUID(),
         expiresAt: createdAt + HITL_PENDING_TTL_SECONDS,
-        pendingTools: toPendingTools(toolCalls, language),
+        pendingTools: await toPendingToolsWithContext(db, userId, toolCalls, language),
         toolCalls: toolCalls.map((tc) => ({
           id: tc.id,
           name: tc.name,
@@ -816,7 +832,7 @@ async function continueAfterApproval(
         language,
         profile,
       };
-      const drafted = stripLeakedNotes(result.content);
+      const drafted = cleanModelText(result.content);
       return {
         kind: 'interrupt',
         message: drafted || t('approvalNeeded', language),
@@ -847,8 +863,10 @@ function pendingLanguage(
   explicit?: string,
 ): ChatLanguage {
   return (
-    normalizeChatLanguage(explicit) ??
     pending.language ??
+    (detectMessageLanguage(userTextsOf(pending.messages).at(-1) ?? '') ||
+      undefined) ??
+    normalizeChatLanguage(explicit) ??
     detectConversationLanguage(userTextsOf(pending.messages))
   );
 }

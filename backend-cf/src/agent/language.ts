@@ -56,12 +56,27 @@ export function detectConversationLanguage(
   return DEFAULT_CHAT_LANGUAGE;
 }
 
-/** Explicit (valid) client language wins; otherwise detect from the conversation. */
+/**
+ * Reply language priority: (1) the language of the user's LATEST message when it is long
+ * enough to tell; (2) for short replies ("ok", 「好」) the language of earlier user messages;
+ * (3) the client UI language; (4) default English. A stale UI language ('en') never overrides
+ * a message written in another language. (No profile language field exists to consult.)
+ */
 export function resolveChatLanguage(
   explicit: unknown,
   userMessages: readonly string[],
 ): ChatLanguage {
-  return normalizeChatLanguage(explicit) ?? detectConversationLanguage(userMessages);
+  const ui = normalizeChatLanguage(explicit);
+  for (let i = userMessages.length - 1; i >= 0; i--) {
+    const found = detectMessageLanguage(userMessages[i] ?? '');
+    if (!found) continue;
+    // Script detection only separates zh / ja / "Latin" (reported as en): Latin text in an
+    // es / fr / de UI, or kanji-only text in a ja UI, keeps the UI language.
+    if (found === 'en' && (ui === 'es' || ui === 'fr' || ui === 'de')) return ui;
+    if (found === 'zh' && ui === 'ja') return ui;
+    return found;
+  }
+  return ui ?? DEFAULT_CHAT_LANGUAGE;
 }
 
 /** User-role text contents of LLM / history messages (oldest → newest). */
@@ -114,6 +129,8 @@ const STRINGS = {
   missingIngredients: { en: 'missing ingredients', zh: '缺少的食材', es: 'ingredientes que faltan', fr: 'ingrédients manquants', de: 'fehlende Zutaten', ja: '足りない食材' },
   thenAddMissing: { en: 'then add missing ingredients to the shopping list', zh: '然後把缺少的食材加入購物清單', es: 'luego añadir los ingredientes que faltan a la lista de compras', fr: 'puis ajouter les ingrédients manquants à la liste de courses', de: 'dann fehlende Zutaten zur Einkaufsliste hinzufügen', ja: '続けて足りない食材を買い物リストに追加' },
   updatePreferences: { en: 'update preferences', zh: '更新偏好設定', es: 'actualizar preferencias', fr: 'mettre à jour les préférences', de: 'Einstellungen aktualisieren', ja: '設定を更新' },
+  serves: { en: 'Serves', zh: '份量', es: 'Raciones', fr: 'Portions', de: 'Portionen', ja: '人数' },
+  steps: { en: 'steps updated', zh: '步驟已修改', es: 'pasos actualizados', fr: 'étapes modifiées', de: 'Schritte geändert', ja: '手順を変更' },
   recipe: { en: 'recipe', zh: '食譜', es: 'receta', fr: 'recette', de: 'Rezept', ja: 'レシピ' },
   statusPlanning: { en: 'Planning your week…', zh: '正在規劃你的一週餐點…', es: 'Planificando tu semana…', fr: 'Je planifie ta semaine…', de: 'Plane deine Woche…', ja: '1週間の献立を考えています…' },
   statusShopping: { en: 'Adding to shopping list…', zh: '正在加入購物清單…', es: 'Añadiendo a la lista de compras…', fr: 'Ajout à la liste de courses…', de: 'Füge zur Einkaufsliste hinzu…', ja: '買い物リストに追加しています…' },

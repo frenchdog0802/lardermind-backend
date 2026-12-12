@@ -454,6 +454,22 @@ export function roundKitchenQuantity(
   return qty;
 }
 
+/**
+ * Display precision for quantities shown to the model / user (never used for stored pantry
+ * accounting): tbsp/tsp/cup → nearest 1/4, g/ml and count units → whole, kg/l/oz/lb → 2
+ * decimals. A positive value that would round to 0 keeps 2 decimals instead. Unknown units
+ * and non-finite / non-positive values: 2-decimal cleanup only.
+ */
+export function roundDisplayQuantity(qty: number, unit: string | null | undefined): number {
+  if (!Number.isFinite(qty) || qty <= 0) return qty;
+  const u = (unit ?? '').trim().toLowerCase();
+  let out: number;
+  if (u === 'tsp' || u === 'tbsp' || u === 'cup') out = Math.round(qty * 4) / 4;
+  else if (u === 'g' || u === 'ml' || u === 'pcs' || ROUND_UP_COUNT_UNITS.has(u)) out = Math.round(qty);
+  else out = clean(qty);
+  return out > 0 ? out : clean(qty);
+}
+
 /** Household size (1-12) found in free-text household notes, else null. */
 export function parseHouseholdSize(notes: string | null | undefined): number | null {
   const text = (notes ?? '').trim();

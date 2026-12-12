@@ -227,6 +227,148 @@ export class LeakedNoteStreamFilter {
   }
 }
 
+// ---- leading meta-reasoning / narration ---------------------------------------------
+
+/** A sentence that reasons about the user, system, language or instructions, or narrates a lookup. */
+const LEADING_META_PATTERNS: RegExp[] = [
+  /^(?:the )?user(?:['’]s)? (?:is writing|writes|wrote|is asking|asked|said|says|seems|wants|message|is speaking|speaks)\b/i,
+  /^the system(?:['’]s)?\b/i,
+  /^(?:the |my )?(?:final )?["“'‘]?reply language\b/i,
+  /^(?:the )?(?:reply|response) language\b/i,
+  /^(?:so )?i(?:['’]ll| will| should| need to| must) (?:reply|respond|answer|write|use|stick to|follow)\b.{0,40}\b(?:in|with) (?:english|chinese|traditional|simplified|spanish|french|german|japanese)\b/i,
+  /^(?:so )?i(?:['’]ll| will) (?:reply|respond|answer|write) in\b/i,
+  /^(?:traditional |simplified )?(?:chinese|english|spanish|french|german|japanese) (?:reply|response)\b/i,
+  /^[^\n]{0,40}\b(?:reply|response);?\s*units?\s*:/i,
+  /^(?:okay|ok|alright|right|hmm),?\s+(?:the user|let me|i['’]ll|so the)\b/i,
+  /^let me (?:check|look|first|see|start|think|verify|pull|read|review|take|make sure|figure|confirm|find)\b/i,
+  /^i(?:['’]ll| will| am going to|['’]m going to) (?:check|look up|look at|look into|first|start by|pull up|take a look|read|read through|review|verify|fetch|find out)\b/i,
+  /^first,? i(?:['’]ll| will| need to)\b/i,
+  /^(?:使用者|用戶|用户|使用者的訊息)(?:正在)?(?:用|以|是用|使用|寫|写|說|说|的訊息|的消息)/,
+  /^系統(?:的|提示|訊息|指示|設定|說|顯示|要求|最後)/,
+  /^系统(?:的|提示|消息|指示|设置|说|显示|要求|最后)/,
+  /^(?:回覆語言|回复语言|回應語言|回覆的語言)/,
+  /^我(?:會|将|將|会)?用.{0,16}(?:回覆|回答|回复|回應|回应)/,
+  /^(?:所以|因此)?我(?:會|会)?(?:先)?(?:用|以).{0,12}(?:回覆|回答|回复)/,
+  /^我(?:先|來先|来先|去先|會先|会先|先來|先来)(?:確認|确认|查|看|檢查|检查|查看|查詢|查询|讀|读|瞭解|了解)/,
+  /^讓我(?:先)?(?:確認|确认|查|看|檢查|检查|查看|查詢|想|思考)/,
+  /^让我(?:先)?(?:确认|查|看|检查|查看|查询|想|思考)/,
+  /^我(?:來|来|去)(?:查|看|確認|确认|檢查|检查)/,
+];
+
+export function looksLikeLeadingMeta(sentence: string): boolean {
+  const t = sentence.trim();
+  return t.length > 0 && LEADING_META_PATTERNS.some((re) => re.test(t));
+}
+
+const SENTENCE_RE =
+  /(?:[^.!?。！？\n]|[.!?](?!\s|$))*(?:[.!?]+(?=\s|$)|[。！？]+|\n|$)\s*/y;
+
+/** Split into sentence-ish chunks (each keeps its trailing whitespace). */
+function sentenceChunks(text: string): string[] {
+  const out: string[] = [];
+  SENTENCE_RE.lastIndex = 0;
+  while (SENTENCE_RE.lastIndex < text.length) {
+    const m = SENTENCE_RE.exec(text);
+    if (!m || m[0] === '') break;
+    out.push(m[0]);
+  }
+  return out;
+}
+
+/**
+ * Remove leading sentences that reason about the user / system / language / instructions or
+ * narrate a lookup ("The user writes in Chinese, but…", "Let me check your preferences first.",
+ * 「我先確認偏好…」). Only the opening is touched. Returns '' when everything is meta.
+ */
+export function stripLeadingMeta(text: string): string {
+  const chunks = sentenceChunks(text);
+  let i = 0;
+  while (i < chunks.length && (looksLikeLeadingMeta(chunks[i]) || chunks[i].trim() === '')) i++;
+  if (i === 0) return text;
+  return chunks.slice(i).join('').trim();
+}
+
+/** Full cleanup of model-written reply text: leaked notes, then leading meta/narration. */
+export function cleanModelText(text: string): string {
+  return stripLeadingMeta(stripLeakedNotes(text));
+}
+
+const META_STARTS = [
+  'the user', 'the system', 'the reply', 'reply language', 'the final', 'user ', 'let me', "i'll", 'i’ll',
+  'i will', 'i am going', "i'm going", 'i’m going', 'i should', 'i need to', 'so i', 'so the', 'okay', 'ok,',
+  'alright', 'right,', 'hmm', 'first,', 'traditional', 'simplified', 'chinese', 'english', 'spanish',
+  'french', 'german', 'japanese',
+  '使用者', '用戶', '用户', '系統', '系统', '回覆', '回复', '回應', '我會', '我会', '我將', '我将', '我用', '我先',
+  '我來', '我来', '我去', '讓我', '让我', '所以', '因此',
+];
+
+/** True while the (lower-cased) opening is, or could still grow into, a meta-sentence start. */
+function mayStartMeta(buf: string): boolean {
+  const head = buf.trimStart().toLowerCase();
+  if (!head) return true;
+  return META_STARTS.some((m) => m.startsWith(head) || head.startsWith(m));
+}
+
+/**
+ * Streaming counterpart of stripLeadingMeta: holds back the opening until the first sentence(s)
+ * are classified. Meta sentences are dropped, the first real sentence releases everything.
+ * Call flush() at the end of each model round.
+ */
+export class LeadingMetaStreamFilter {
+  private buf = '';
+  private released = false;
+  private static readonly MAX_HOLD = 240;
+
+  reset(): void {
+    this.buf = '';
+    this.released = false;
+  }
+
+  push(text: string): string {
+    if (this.released) return text;
+    this.buf += text;
+    if (!mayStartMeta(this.buf)) {
+      this.released = true;
+      const out = this.buf;
+      this.buf = '';
+      return out;
+    }
+    // Only complete sentences (followed by more text) can be classified.
+    const chunks = sentenceChunks(this.buf);
+    let consumed = 0;
+    for (let i = 0; i < chunks.length; i++) {
+      const c = chunks[i];
+      const complete = /[.!?。！？\n]\s*$/.test(c) && (i < chunks.length - 1 || /\s$/.test(c) || /[。！？]$/.test(c));
+      if (!complete) break;
+      if (looksLikeLeadingMeta(c) || c.trim() === '') {
+        consumed += c.length;
+        continue;
+      }
+      this.released = true;
+      const out = this.buf.slice(consumed);
+      this.buf = '';
+      return out;
+    }
+    this.buf = this.buf.slice(consumed);
+    if (this.buf.length > LeadingMetaStreamFilter.MAX_HOLD && !looksLikeLeadingMeta(this.buf)) {
+      this.released = true;
+      const out = this.buf;
+      this.buf = '';
+      return out;
+    }
+    if (this.buf.length > 1200) this.buf = ''; // runaway meta without a boundary
+    return '';
+  }
+
+  /** End of a model round: release what is left unless it is meta. */
+  flush(): string {
+    const out = this.released ? '' : stripLeadingMeta(this.buf);
+    this.buf = '';
+    this.released = true;
+    return out;
+  }
+}
+
 export const RETRY_ANSWER_LINE =
   "Answer only the user's latest request; do not comment on earlier replies or tools.";
 

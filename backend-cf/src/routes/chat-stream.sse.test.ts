@@ -127,7 +127,7 @@ describe('POST /api/chat/stream (real token streaming)', () => {
     vi.spyOn(console, 'log').mockImplementation(() => {});
     const { post, sqlite } = setup();
     const { bodies } = mockAnthropic([
-      streamed(text(0, ['Let me check ', 'your pantry.']), tool(1, 'tu_1', 'listPantry', '{}'), end('tool_use')),
+      streamed(text(0, ['Sure, one ', 'moment.']), tool(1, 'tu_1', 'listPantry', '{}'), end('tool_use')),
       streamed(text(0, ['Your pantry ', 'is empty.']), end('end_turn')),
     ]);
 
@@ -141,10 +141,10 @@ describe('POST /api/chat/stream (real token streaming)', () => {
     expect(events.filter((e) => e.event === 'status' && JSON.parse(e.data).tool === 'listPantry')).toHaveLength(1);
 
     const tokens = events.filter((e) => e.event === 'token').map((e) => JSON.parse(e.data) as string);
-    expect(tokens).toEqual(['Let me check ', 'your pantry.', '\n\n', 'Your pantry ', 'is empty.']);
+    expect(tokens).toEqual(['Sure, one ', 'moment.', '\n\n', 'Your pantry ', 'is empty.']);
 
     const done = JSON.parse(events.find((e) => e.event === 'done')!.data) as { message: string; type: string };
-    expect(done.message).toBe('Let me check your pantry.\n\nYour pantry is empty.');
+    expect(done.message).toBe('Sure, one moment.\n\nYour pantry is empty.');
     expect(done.message).toBe(tokens.join(''));
     expect(names.indexOf('done')).toBeGreaterThan(names.lastIndexOf('token'));
 
@@ -161,7 +161,7 @@ describe('POST /api/chat/stream (real token streaming)', () => {
   it('replays the captured plan sequence: pre-tool text + 3 tools + long final, no reset, nothing lost', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => {});
     const { post, sqlite } = setup();
-    const pre = "I'll check your preferences, pantry, and saved recipes first...";
+    const pre = "Great, a weekly plan coming up: gathering your preferences, pantry, and saved recipes...";
     const final = 'Here is your plan. '.repeat(60).trim();
     mockAnthropic([
       streamed(
@@ -184,6 +184,25 @@ describe('POST /api/chat/stream (real token streaming)', () => {
     expect(done.message).toBe(`${pre}\n\n${final}`);
     const row = sqlite.prepare(`SELECT content FROM ai_messages WHERE role = 'assistant'`).get() as { content: string };
     expect(row.content).toBe(done.message);
+  });
+
+  it('leading meta-reasoning about language is never streamed or persisted', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const { post, sqlite } = setup();
+    mockAnthropic([
+      streamed(
+        text(0, ['The user is writing in Chinese, ', 'but the reply language is English. ', "I'll reply in English. ", 'Your pantry ', 'is empty.']),
+        end('end_turn'),
+      ),
+    ]);
+    const res = await post('/api/chat/stream', { message: '我的食材庫有什麼？', language: 'en' }, 'text/event-stream');
+    const events = await readEvents(res);
+    const tokens = events.filter((e) => e.event === 'token').map((e) => JSON.parse(e.data) as string);
+    expect(tokens.join('')).toBe('Your pantry is empty.');
+    const done = JSON.parse(events.find((e) => e.event === 'done')!.data) as { message: string };
+    expect(done.message).toBe('Your pantry is empty.');
+    const row = sqlite.prepare(`SELECT content FROM ai_messages WHERE role = 'assistant'`).get() as { content: string };
+    expect(row.content).toBe('Your pantry is empty.');
   });
 
   it('mutating tool: status then interrupt (no reset, no done); interrupt message keeps the pre-tool text', async () => {

@@ -1,5 +1,7 @@
 import type { ParsedToolCall } from '../../lib/llm-chat';
 import { DEFAULT_CHAT_LANGUAGE, t, type ChatLanguage } from '../language';
+import { roundDisplayQuantity } from '../../db/units';
+import { getRecipeDto, type RecipeDto } from '../../db/recipe';
 
 export const MUTATING_TOOLS = new Set([
   'addPantryItems',
@@ -119,10 +121,88 @@ function planMealsSummary(
   return `${header}: ${parts.join('; ')}${rest > 0 ? ` +${rest} ${t('more', language)}` : ''}`;
 }
 
+/** Changes listed on an updateRecipe card before "+N more". */
+export const UPDATE_RECIPE_MAX_CHANGES = 6;
+
+type RecipeForSummary = Pick<RecipeDto, 'meal_name' | 'instructions' | 'ingredients'>;
+
+function qtyLabel(q: unknown, unit: unknown): string {
+  const n = Number(q);
+  const u = typeof unit === 'string' ? unit.trim() : '';
+  const shown = Number.isFinite(n) ? roundDisplayQuantity(n, u) : q;
+  return `${shown}${u ? ` ${u}` : ''}`.trim();
+}
+
+function servesOf(lines: readonly string[]): number | null {
+  const m = /^\s*Serves\s+(\d+)/i.exec(lines[0] ?? '') ?? /^\s*(?:份量|可供|供)\D{0,3}(\d+)/.exec(lines[0] ?? '');
+  return m ? Number(m[1]) : null;
+}
+
+/**
+ * "Lemon Spinach Pasta: salt 6 g → 12 g; pasta 200 g → 400 g; Serves 2 → 4" (zh: 更新「…」：…).
+ * Falls back to the plain "update <name>" label when the current recipe cannot be loaded.
+ */
+export function updateRecipeSummary(
+  existing: RecipeForSummary | null,
+  args: Record<string, unknown>,
+  language: ChatLanguage = DEFAULT_CHAT_LANGUAGE,
+): string {
+  const newName = typeof args.meal_name === 'string' ? args.meal_name.trim() : '';
+  if (!existing) {
+    return `${t('update', language)} ${newName || String(args.recipe_id ?? t('recipe', language))}`;
+  }
+  const changes: string[] = [];
+  if (newName && newName !== existing.meal_name) changes.push(`${existing.meal_name} → ${newName}`);
+  if (Array.isArray(args.ingredients)) {
+    const key = (n: string) => n.trim().toLowerCase();
+    const old = new Map(existing.ingredients.map((i) => [key(i.name), i]));
+    const seen = new Set<string>();
+    for (const raw of args.ingredients) {
+      if (!raw || typeof raw !== 'object') continue;
+      const ing = raw as Record<string, unknown>;
+      const nm = typeof ing.name === 'string' ? ing.name.trim() : '';
+      if (!nm) continue;
+      seen.add(key(nm));
+      const prev = old.get(key(nm));
+      const next = qtyLabel(ing.quantity, ing.unit);
+      if (!prev) changes.push(`+ ${nm} ${next}`);
+      else {
+        const before = qtyLabel(prev.quantity, prev.unit);
+        if (before !== next) changes.push(`${nm} ${before} → ${next}`);
+      }
+    }
+    for (const [k, i] of old) if (!seen.has(k)) changes.push(`− ${i.name}`);
+  }
+  if (args.instructions !== undefined) {
+    const lines = Array.isArray(args.instructions)
+      ? args.instructions.map((x) => String(x))
+      : String(args.instructions).split('\n');
+    const before = servesOf(existing.instructions);
+    const after = servesOf(lines);
+    if (before !== null && after !== null && before !== after) {
+      changes.push(`${t('serves', language)} ${before} → ${after}`);
+    } else if (lines.join('\n').trim() !== existing.instructions.join('\n').trim()) {
+      changes.push(t('steps', language));
+    }
+  }
+  const shown = changes.slice(0, UPDATE_RECIPE_MAX_CHANGES);
+  const rest = changes.length - shown.length;
+  const body = shown.join('; ') + (rest > 0 ? ` +${rest} ${t('more', language)}` : '');
+  const name = existing.meal_name;
+  const head =
+    language === 'zh' || language === 'ja'
+      ? `${t('update', language)}「${name}」：`
+      : language === 'en'
+        ? `${name}: `
+        : `${t('update', language)} ${name}: `;
+  return body ? `${head}${body}` : `${t('update', language)} ${name}`;
+}
+
 export function argsSummary(
   name: string,
   args: Record<string, unknown>,
   language: ChatLanguage = DEFAULT_CHAT_LANGUAGE,
+  recipe: RecipeForSummary | null = null,
 ): string {
   switch (name) {
     case 'addPantryItems':
@@ -148,7 +228,7 @@ export function argsSummary(
     case 'createRecipe':
       return String(args.meal_name ?? t('recipe', language));
     case 'updateRecipe':
-      return `${t('update', language)} ${String(args.meal_name ?? args.recipe_id ?? t('recipe', language))}`;
+      return updateRecipeSummary(recipe, args, language);
     case 'addRecipeToMenu':
       return `${String(args.meal_name ?? args.recipe_id ?? t('meal', language))} ${t('on', language)} ${String(args.serving_date ?? '?')}`;
     case 'planMeals': {
@@ -173,4 +253,31 @@ export function toPendingTools(
     argsSummary: argsSummary(tc.name, tc.arguments, language),
     id: tc.id,
   }));
+}
+
+/** Like toPendingTools, but loads the current recipe for updateRecipe cards (old → new diff). */
+export async function toPendingToolsWithContext(
+  db: D1Database,
+  userId: string,
+  toolCalls: ParsedToolCall[],
+  language: ChatLanguage = DEFAULT_CHAT_LANGUAGE,
+) {
+  return Promise.all(
+    toolCalls.map(async (tc) => {
+      let recipe: RecipeDto | null = null;
+      const id = typeof tc.arguments.recipe_id === 'string' ? tc.arguments.recipe_id.trim() : '';
+      if (tc.name === 'updateRecipe' && id) {
+        try {
+          recipe = await getRecipeDto(db, userId, id);
+        } catch {
+          recipe = null;
+        }
+      }
+      return {
+        name: tc.name,
+        argsSummary: argsSummary(tc.name, tc.arguments, language, recipe),
+        id: tc.id,
+      };
+    }),
+  );
 }

@@ -302,7 +302,7 @@ describe('reply language threading', () => {
     expect(busy.message).toMatch(/請先核准或拒絕/);
   });
 
-  it('an explicit language field (locale tag) wins over detection; absent field defaults to English', async () => {
+  it('latest message language wins over the UI tag; the UI tag is used for short/undetectable messages', async () => {
     const { env, sessionId } = await setup();
     const llm = scriptedLlm([() => text('Sure.'), () => text('好的。')]);
     await runAgentTurn(
@@ -310,7 +310,7 @@ describe('reply language threading', () => {
       { userId: U, sessionId, message: '幫我規劃晚餐', language: 'en-US', chargeQuota: false },
       { completeChat: llm.complete },
     );
-    expect(String(llm.seen[0]?.[0]?.content)).toMatch(/Reply language: English\. Keep tool argument names/);
+    expect(String(llm.seen[0]?.[0]?.content)).toMatch(/Reply language: Traditional Chinese\./);
 
     const other = await setup();
     const llm2 = scriptedLlm([() => text('Hi!')]);
@@ -325,10 +325,46 @@ describe('reply language threading', () => {
     const llm3 = scriptedLlm([() => text('好')]);
     await runAgentTurn(
       third.env,
-      { userId: U, sessionId: third.sessionId, message: 'plan dinner', language: 'zh-CN', chargeQuota: false },
+      { userId: U, sessionId: third.sessionId, message: 'ok', language: 'zh-CN', chargeQuota: false },
       { completeChat: llm3.complete },
     );
     expect(String(llm3.seen[0]?.[0]?.content)).toMatch(/Reply language: Traditional Chinese\./);
+  });
+
+  it('UI zh + English message -> en; short "ok" after Chinese -> zh; meta-reasoning is stripped from the reply', async () => {
+    const a = await setup();
+    const llmA = scriptedLlm([() => text('Sure.')]);
+    await runAgentTurn(
+      a.env,
+      { userId: U, sessionId: a.sessionId, message: 'Plan my dinners for the week', language: 'zh-TW', chargeQuota: false },
+      { completeChat: llmA.complete },
+    );
+    expect(String(llmA.seen[0]?.[0]?.content)).toMatch(/Reply language: English\./);
+
+    const b = await setup();
+    const llmB = scriptedLlm([() => text('好的。'), () => text('完成。')]);
+    await runAgentTurn(
+      b.env,
+      { userId: U, sessionId: b.sessionId, message: '幫我規劃本週晚餐', language: 'en', chargeQuota: false },
+      { completeChat: llmB.complete },
+    );
+    await runAgentTurn(
+      b.env,
+      { userId: U, sessionId: b.sessionId, message: 'ok', language: 'en', chargeQuota: false },
+      { completeChat: llmB.complete },
+    );
+    expect(String(llmB.seen[1]?.[0]?.content)).toMatch(/Reply language: Traditional Chinese\./);
+
+    const c = await setup();
+    const llmC = scriptedLlm([
+      () => text('The user writes in Chinese, but the reply language is set to English, so I\'ll answer in English.\n\nHere is your plan.'),
+    ]);
+    const turn = await runAgentTurn(
+      c.env,
+      { userId: U, sessionId: c.sessionId, message: '幫我規劃晚餐', language: 'en', chargeQuota: false },
+      { completeChat: llmC.complete },
+    );
+    expect(turn.kind === 'complete' && turn.response.message).toBe('Here is your plan.');
   });
 
   it('request schemas accept the optional language field and stay backward compatible', () => {
