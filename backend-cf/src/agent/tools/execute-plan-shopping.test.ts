@@ -127,7 +127,7 @@ describe('planMeals + availability tools', () => {
           },
         ],
       }),
-    ).toBe('2 meals (2026-10-15…2026-10-16): 2026-10-15 A; 2026-10-16 B');
+    ).toBe('2 meals (2026-10-15…2026-10-16): 2026-10-15 A; 2026-10-16 B; then add missing ingredients to the shopping list');
   });
 
   it('creates multiple meal plans and returns card', async () => {

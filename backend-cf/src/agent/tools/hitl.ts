@@ -151,8 +151,12 @@ export function argsSummary(
       return `${t('update', language)} ${String(args.meal_name ?? args.recipe_id ?? t('recipe', language))}`;
     case 'addRecipeToMenu':
       return `${String(args.meal_name ?? args.recipe_id ?? t('meal', language))} ${t('on', language)} ${String(args.serving_date ?? '?')}`;
-    case 'planMeals':
-      return planMealsSummary(args, language);
+    case 'planMeals': {
+      const summary = planMealsSummary(args, language);
+      return args.addShortagesToShoppingList === false
+        ? summary
+        : `${summary}; ${t('thenAddMissing', language)}`;
+    }
     case 'updatePreferences':
       return t('updatePreferences', language);
     default:

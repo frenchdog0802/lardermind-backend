@@ -1,6 +1,6 @@
 import type { ChatLanguage } from '../agent/language';
 import { nowUnixSeconds } from '../lib/time';
-import { TOOLS_RUN_KEY, dataSourcesNote, parseToolsRun } from '../agent/tool-runs';
+import { TOOLS_RUN_KEY, dataSourcesNote, parseToolsRun, wrapInternalNotes } from '../agent/tool-runs';
 
 /** Stored default session title; also the auto-title sentinel. */
 export const DEFAULT_CHAT_TITLE = 'New chat';
@@ -540,12 +540,14 @@ export async function getRecentMessagesForModel(
   return rows.map((row, i) => {
       let note = '';
       if (row.role === 'assistant') {
-        note = [
-          toolEvidenceNote(row.response_type, row.card_data, laterFlags[i]),
-          dataSourcesNote(toolRunsOf(row.card_data)),
-        ]
-          .filter(Boolean)
-          .join('\n');
+        note = wrapInternalNotes(
+          [
+            toolEvidenceNote(row.response_type, row.card_data, laterFlags[i]),
+            dataSourcesNote(toolRunsOf(row.card_data)),
+          ]
+            .filter(Boolean)
+            .join('\n'),
+        );
       }
       return {
         role: row.role as 'user' | 'assistant',

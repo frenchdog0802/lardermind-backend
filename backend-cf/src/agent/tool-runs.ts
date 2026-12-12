@@ -125,12 +125,89 @@ export function looksLikeSelfRetraction(text: string): boolean {
   return META_PATTERNS.some((re) => re.test(text));
 }
 
-/** Remove leaked "[Data sources ...]" / "[Tool results ...]" bookkeeping notes. */
+const NOTE_START_MARKERS = [
+  '<internal',
+  '[Data sources for the reply above',
+  '[Tool results from this turn',
+];
+
+/** Wrap bookkeeping text so it is clearly system-written and hard to imitate. */
+export function wrapInternalNotes(text: string): string {
+  return text ? `<internal_notes>\n${text}\n</internal_notes>` : '';
+}
+
+/**
+ * Remove leaked bookkeeping notes: <internal_notes>…</internal_notes>, "[Data sources …]",
+ * "[Tool results …]", also unterminated / truncated ones (to the end of the text).
+ */
 export function stripLeakedNotes(text: string): string {
-  return text
-    .replace(/\[(?:Data sources for the reply above|Tool results from this turn)[^\]]*\]/g, '')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
+  let out = text
+    .replace(/<internal_notes>[\s\S]*?<\/internal_notes>/gi, '')
+    .replace(/<internal[\s\S]*$/i, '')
+    .replace(/\[(?:Data sources for the reply above|Tool results from this turn)[^\]]*(?:\]|$)/g, '');
+  // A truncated start of a marker at the very end ("[Data sour", "<intern", "[").
+  const tail = out.match(/[<[][^<[]*$/);
+  if (tail && tail[0].length <= 40 && isMarkerPrefix(tail[0].trimEnd())) {
+    out = out.slice(0, tail.index);
+  }
+  return (out === text ? text : out.replace(/\n{3,}/g, '\n\n')).trim();
+}
+
+function isMarkerPrefix(s: string): boolean {
+  return s.length > 0 && NOTE_START_MARKERS.some((m) => m.startsWith(s));
+}
+
+/**
+ * Streaming counterpart of stripLeakedNotes: feed model deltas to push(), emit what it returns.
+ * Text from a '<' or '[' is held back until it can be classified as a note start (then it and
+ * the note are dropped) or as ordinary text (then it is released). A fragment still unclassified
+ * at the end of the stream is dropped (it is a truncated note start).
+ */
+export class LeakedNoteStreamFilter {
+  private buf = '';
+  /** Closing marker of the note being dropped, or null when not inside one. */
+  private until: string | null = null;
+
+  reset(): void {
+    this.buf = '';
+    this.until = null;
+  }
+
+  push(text: string): string {
+    this.buf += text;
+    let out = '';
+    for (;;) {
+      if (this.until) {
+        const i = this.buf.indexOf(this.until);
+        if (i < 0) {
+          // Keep a possible partial terminator for the next chunk.
+          this.buf = this.buf.slice(-(this.until.length - 1));
+          return out;
+        }
+        this.buf = this.buf.slice(i + this.until.length);
+        this.until = null;
+        continue;
+      }
+      const i = this.buf.search(/[<[]/);
+      if (i < 0) {
+        out += this.buf;
+        this.buf = '';
+        return out;
+      }
+      out += this.buf.slice(0, i);
+      this.buf = this.buf.slice(i);
+      const hit = NOTE_START_MARKERS.find((m) => this.buf.startsWith(m));
+      if (hit) {
+        this.until = hit.startsWith('<') ? '</internal_notes>' : ']';
+        this.buf = this.buf.slice(hit.length);
+        continue;
+      }
+      if (isMarkerPrefix(this.buf)) return out; // undecided: hold back
+      // Ordinary '<' / '[': release one char and keep scanning.
+      out += this.buf[0];
+      this.buf = this.buf.slice(1);
+    }
+  }
 }
 
 export const RETRY_ANSWER_LINE =
@@ -142,7 +219,8 @@ export function historyHasEvidence(messages: LlmMessage[]): boolean {
     (m) =>
       m.role === 'assistant' &&
       typeof m.content === 'string' &&
-      (m.content.includes('[Data sources for the reply above') ||
+      (m.content.includes('<internal_notes>') ||
+        m.content.includes('[Data sources for the reply above') ||
         m.content.includes('[Tool results from this turn')),
   );
 }

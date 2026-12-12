@@ -89,7 +89,7 @@ describe('getRecentMessagesForModel tool evidence', () => {
     });
     const msgs = await getRecentMessagesForModel(db, 'u1', s.id);
     expect(msgs[0]).toEqual({ role: 'user', content: 'save pasta' });
-    expect(msgs[1]!.content).toMatch(/^Saved!\n\n\[Tool results from this turn \(ground truth\): recipe_created 'Pasta'/);
+    expect(msgs[1]!.content).toMatch(/^Saved!\n\n<internal_notes>\n\[Tool results from this turn \(ground truth\): recipe_created 'Pasta'/);
   });
 });
 

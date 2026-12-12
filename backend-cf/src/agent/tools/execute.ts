@@ -49,6 +49,8 @@ import {
   convertQty,
   normalizeToolQuantity,
   normalizeToolUnit,
+  parseHouseholdSize,
+  roundKitchenQuantity,
 } from '../../db/units';
 import {
   convertQuantity,
@@ -166,6 +168,8 @@ export function matchIngredientAgainstStock(opts: {
 }
 
 const PLAN_MEALS_MAX = PLAN_MEALS_MAX_ENTRIES;
+/** Serving size stated on planned recipes when preferences do not say. */
+const DEFAULT_SERVINGS = 2;
 
 /** Map availability shortages to shopping-list item inputs. */
 export function shortagesToShoppingItems(
@@ -177,7 +181,8 @@ export function shortagesToShoppingItems(
     if (!name) continue;
     const qty = Number.isFinite(s.needed) ? Math.max(0, s.needed) : 0;
     if (qty <= 0) continue;
-    out.push({ name, ...normalizeToolQuantity(name, qty, s.unit) });
+    const norm = normalizeToolQuantity(name, qty, s.unit);
+    out.push({ name, quantity: roundKitchenQuantity(norm.quantity, norm.unit, 'up'), unit: norm.unit });
   }
   return out;
 }
@@ -222,11 +227,12 @@ async function executeAddMealPlanShortages(
           : convertQty(qty, row.unit, item.unit, item.name);
       if (conv != null) already += conv;
     }
-    const toAdd = Math.round((item.quantity - already) * 1000) / 1000;
-    if (toAdd <= 1e-6) {
+    const remaining = Math.round((item.quantity - already) * 1000) / 1000;
+    if (remaining <= 1e-6) {
       skipped.push({ name: item.name, reason: 'already_on_list' });
       continue;
     }
+    const toAdd = roundKitchenQuantity(remaining, item.unit, 'up');
     const { item: row, merged } = await mergeAddShoppingListItem(db, userId, {
       ...item,
       quantity: toAdd,
@@ -492,7 +498,7 @@ export function ingredientInputsFromArgs(
     const norm = normalizeToolQuantity(name, quantity, unitRaw, 'recipe');
     out.push({
       name,
-      quantity: norm.quantity,
+      quantity: roundKitchenQuantity(norm.quantity, norm.unit, 'nearest'),
       unit: norm.unit,
       ...(typeof obj.ingredient_id === 'string'
         ? { ingredient_id: obj.ingredient_id }
@@ -782,6 +788,18 @@ async function executePlanMeals(
   const existingInSlot = await existingNamesInSlots(db, userId, slice);
   const alreadyPlanned: Array<{ serving_date: string; meal_type: string; meal_name: string }> = [];
   const normName = (n: string) => n.trim().toLowerCase().replace(/\s+/g, ' ');
+  let servings: number | null = null;
+  const servesLine = async (): Promise<string> => {
+    if (servings == null) {
+      try {
+        const prefs = await getOrCreatePreferences(db, userId);
+        servings = parseHouseholdSize(prefs.household_notes) ?? DEFAULT_SERVINGS;
+      } catch {
+        servings = DEFAULT_SERVINGS;
+      }
+    }
+    return `Serves ${servings}.`;
+  };
 
   for (let i = 0; i < slice.length; i++) {
     const item = slice[i];
@@ -836,11 +854,16 @@ async function executePlanMeals(
       // Planning auto-saves the dish as a recipe (Uncategorized) so it is linked on the calendar.
       try {
         const steps = obj.steps ?? obj.instructions;
+        const stepList = Array.isArray(steps)
+          ? steps.map((x) => String(x))
+          : asString(steps).trim()
+            ? [asString(steps)]
+            : [];
+        // Recipes have no servings column: state the serving size on the first line.
+        const hasServes = /^\s*serves\b/i.test(stepList[0] ?? '');
         const recipe = await createRecipe(db, userId, {
           meal_name: mealName,
-          instructions: Array.isArray(steps)
-            ? steps.map((x) => String(x))
-            : asString(steps),
+          instructions: hasServes ? stepList : [await servesLine(), ...stepList],
           ingredients: ingredientInputsFromArgs(obj),
         });
         recipeId = recipe.id;
@@ -882,10 +905,39 @@ async function executePlanMeals(
   for (const m of created) {
     (perSlot[`${m.serving_date} ${m.meal_type}`] ??= []).push(m.meal_name);
   }
-  const cardType = TOOL_CARD_TYPES.planMeals!;
   const mealsCard = created.map(mealPlanUpdatedCardData);
   const byDate: SlotLedger = {};
   for (const plan of created) addToLedger(byDate, plan.serving_date, plan.meal_type, plan.meal_name);
+
+  // Same approval: after scheduling, put the shortages of the planned range on the shopping list.
+  let shopping: ToolExecResult | null = null;
+  if (args.addShortagesToShoppingList !== false && created.length > 0) {
+    const dates = created.map((m) => m.serving_date).sort();
+    try {
+      shopping = await executeAddMealPlanShortages(db, userId, {
+        from: dates[0],
+        to: dates[dates.length - 1],
+      });
+    } catch {
+      shopping = null;
+    }
+  }
+  const shoppingData = shopping ? (JSON.parse(shopping.content) as Record<string, unknown>) : null;
+  const shoppingAdded =
+    shoppingData && !shoppingData.error && typeof shoppingData.addedCount === 'number'
+      ? shoppingData.addedCount
+      : 0;
+  const planCardData: Record<string, unknown> = {
+    mealsScheduled: created.length,
+    mealsRequested: raw.length,
+    alreadyPlanned: alreadyPlanned.length,
+    recipesCreated: createdRecipeIds.size,
+    recipesLinked: linkedIds.size,
+    byDate,
+    meals: mealsCard,
+    ...(created[0] ? mealPlanUpdatedCardData(created[0]) : {}),
+  };
+  const combined = shopping && shoppingAdded > 0 && shopping.cardData;
   return {
     content: JSON.stringify({
       created,
@@ -908,19 +960,29 @@ async function executePlanMeals(
               'Not every requested meal was saved. Tell the user exactly which entries failed (see errors / truncated) — do not say everything was scheduled.',
           }
         : {}),
+      ...(shoppingData
+        ? {
+            shoppingList: shoppingData.error
+              ? { error: shoppingData.error }
+              : {
+                  addedCount: shoppingAdded,
+                  totalCount: shoppingData.totalCount,
+                  items: shoppingData.items,
+                  note: 'Missing ingredients for the planned range were added to the shopping list in this same step; do not call addMealPlanShortagesToShoppingList again.',
+                },
+          }
+        : {}),
       note: 'Soft-reserve only; on-hand pantry unchanged until meal confirm.',
     }),
-    cardType,
-    cardData: {
-      mealsScheduled: created.length,
-      mealsRequested: raw.length,
-      alreadyPlanned: alreadyPlanned.length,
-      recipesCreated: createdRecipeIds.size,
-      recipesLinked: linkedIds.size,
-      byDate,
-      meals: mealsCard,
-      ...(created[0] ? mealPlanUpdatedCardData(created[0]) : {}),
-    },
+    cardType: combined ? 'multi_action' : TOOL_CARD_TYPES.planMeals!,
+    cardData: combined
+      ? {
+          actions: [
+            { type: TOOL_CARD_TYPES.planMeals!, data: planCardData },
+            { type: TOOL_CARD_TYPES.addMealPlanShortagesToShoppingList!, data: shopping!.cardData! },
+          ],
+        }
+      : planCardData,
   };
 }
 
@@ -1060,7 +1122,11 @@ export async function executeTool(
     case 'removePantryItems':
       return executeRemovePantryItems(db, userId, args);
     case 'addItemsToShoppingList': {
-      const items = itemListFromArgs(args);
+      // Shopping quantities round UP so the user never under-buys.
+      const items = itemListFromArgs(args).map((i) => ({
+        ...i,
+        quantity: roundKitchenQuantity(i.quantity, i.unit, 'up'),
+      }));
       const created = [];
       let mergedCount = 0;
       for (const item of items) {

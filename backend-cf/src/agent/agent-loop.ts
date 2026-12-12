@@ -53,6 +53,7 @@ import {
   RETRY_ANSWER_LINE,
   historyHasEvidence,
   looksLikeSelfRetraction,
+  LeakedNoteStreamFilter,
   stripLeakedNotes,
   summarizeToolRuns,
   withToolsRun,
@@ -306,7 +307,8 @@ export async function guardReplyText(
   complete: CompleteChatFn,
   profile: LlmProfile = 'chat',
 ): Promise<{ text: string; replaced: boolean }> {
-  const cleaned = stripLeakedNotes(text) || text;
+  const cleaned =
+    stripLeakedNotes(text) || 'Sorry, I could not generate a reply. Please try again.';
   if (!looksLikeSelfRetraction(cleaned) || !historyHasEvidence(messages)) {
     return { text: cleaned, replaced: false };
   }
@@ -460,12 +462,14 @@ async function runToolLoopInner(
   let mutationNudgeUsed = false;
   let streamedAny = false;
   let toolChoice: 'auto' | 'required' = 'auto';
+  // Guests have no mutating tools, so a "save it" request must never force a tool call.
   const mutatingIntent =
-    looksLikeMutatingUserRequest(originalUserMessage) ||
-    looksLikeConfirmingWriteOffer(
-      originalUserMessage,
-      options.previousAssistantText,
-    );
+    !options.isGuest &&
+    (looksLikeMutatingUserRequest(originalUserMessage) ||
+      looksLikeConfirmingWriteOffer(
+        originalUserMessage,
+        options.previousAssistantText,
+      ));
   const tools = options.isGuest
     ? cookingToolsForGuest(GUEST_TOOL_ALLOWLIST)
     : COOKING_TOOLS;
@@ -486,6 +490,7 @@ async function runToolLoopInner(
     // Streamed text is never discarded. When this round streams after earlier text
     // (pre-tool text, a nudge draft, a failed partial stream) it starts with a separator token.
     let needSeparator = streamedAny;
+    const noteFilter = new LeakedNoteStreamFilter();
     // Status messages already sent early (tool_use block start), so they are not repeated.
     const earlyStatus = new Set<string>();
     const result = await complete({
@@ -506,7 +511,9 @@ async function runToolLoopInner(
         : {}),
       ...(hooks?.onTextDelta
         ? {
-            onTextDelta: (text: string) => {
+            onTextDelta: (raw: string) => {
+              // Hold back anything that may be the start of an internal bookkeeping note.
+              const text = noteFilter.push(raw);
               if (!text) return;
               if (needSeparator) {
                 needSeparator = false;
@@ -518,6 +525,7 @@ async function runToolLoopInner(
             // Mid-stream provider failure: keep the partial text, the fallback text
             // follows after a separator.
             onTextReset: () => {
+              noteFilter.reset();
               needSeparator = streamedAny;
             },
           }
@@ -535,7 +543,7 @@ async function runToolLoopInner(
         }
         // Prefer drafted text for false-positive mutation intent (planning replies).
         // Hard-fallback when empty or when the model falsely claims a write succeeded.
-        const drafted = result.content.trim();
+        const drafted = stripLeakedNotes(result.content);
         const message =
           !drafted || looksLikeFalseMutationSuccess(drafted)
             ? MUTATION_NO_TOOL_FALLBACK
@@ -583,7 +591,9 @@ async function runToolLoopInner(
 
     messages.push(result.rawAssistantMessage);
 
-    const hasMutating = result.toolCalls.some((tc) => isMutatingTool(tc.name));
+    // Guests never produce approval cards: a mutating call is answered with signup_required.
+    const hasMutating =
+      !options.isGuest && result.toolCalls.some((tc) => isMutatingTool(tc.name));
     if (hasMutating) {
       const createdAt = nowUnixSeconds();
       // Units are constrained to the app list before the card is built / stored.
@@ -726,7 +736,7 @@ async function continueAfterApproval(
     }
 
     messages.push(result.rawAssistantMessage);
-    if (result.toolCalls.some((tc) => isMutatingTool(tc.name))) {
+    if (!isGuest && result.toolCalls.some((tc) => isMutatingTool(tc.name))) {
       const createdAt = nowUnixSeconds();
       const toolCalls = await normalizeToolCallArgs(db, userId, result.toolCalls);
       const argErrors = mutatingArgErrors(toolCalls);
@@ -756,7 +766,7 @@ async function continueAfterApproval(
         language,
         profile,
       };
-      const drafted = result.content.trim();
+      const drafted = stripLeakedNotes(result.content);
       return {
         kind: 'interrupt',
         message: drafted || t('approvalNeeded', language),
@@ -932,7 +942,7 @@ export async function runAgentTurn(
     const messages: LlmMessage[] = [
       {
         role: 'system',
-        content: buildCookingAssistantSystemPrompt({ todayLocalDate, language }),
+        content: buildCookingAssistantSystemPrompt({ todayLocalDate, language, isGuest }),
       },
       ...history.map((m) => ({
         role: m.role as 'user' | 'assistant',
@@ -1220,7 +1230,17 @@ export async function resumeAgentTurn(
         sessionId: input.sessionId,
         content: response.message,
         responseType: response.type,
-        cardData: response.data,
+        cardData: withToolsRun(
+          response.data,
+          summarizeToolRuns(
+            (checkpoint.toolResults ?? []).map((r) => ({
+              role: 'tool' as const,
+              tool_call_id: r.id,
+              name: r.name,
+              content: r.content,
+            })),
+          ),
+        ),
       });
       await finishHitlCheckpoint(db, input.userId, input.sessionId, token, done);
       return { kind: 'complete', response };

@@ -367,3 +367,59 @@ export function normalizeToolQuantity(
   }
   return { quantity: rawQuantity, unit };
 }
+
+const ROUND_UP_COUNT_UNITS = new Set(['pcs', 'clove', 'can', 'slice', 'stalk', 'bunch']);
+
+function clean(n: number): number {
+  return Math.round(n * 100) / 100;
+}
+
+/**
+ * Round a quantity to something a person can measure or buy. 'nearest' for recipe
+ * amounts, 'up' for shopping (never under-buy). Unknown units / non-positive or
+ * non-finite quantities are returned unchanged.
+ */
+export function roundKitchenQuantity(
+  qty: number,
+  unit: string | null | undefined,
+  mode: 'nearest' | 'up' = 'nearest',
+): number {
+  if (!Number.isFinite(qty) || qty <= 0) return qty;
+  const u = (unit ?? '').trim().toLowerCase();
+  const to = (step: number, min: number): number => {
+    const steps = qty / step;
+    const n = mode === 'up' ? Math.ceil(steps - 1e-9) : Math.round(steps);
+    return clean(Math.max(min, n * step));
+  };
+  if (u === 'g' || u === 'ml') {
+    const step = qty < 10 ? 1 : qty < 100 ? 5 : 10;
+    return to(step, 1);
+  }
+  if (u === 'kg' || u === 'l' || u === 'oz' || u === 'lb') return to(0.25, 0.25);
+  if (ROUND_UP_COUNT_UNITS.has(u)) return Math.max(1, Math.ceil(qty - 1e-9));
+  if (u === 'tsp' || u === 'tbsp' || u === 'cup') return to(0.25, 0.25);
+  return qty;
+}
+
+/** Household size (1-12) found in free-text household notes, else null. */
+export function parseHouseholdSize(notes: string | null | undefined): number | null {
+  const text = (notes ?? '').trim();
+  if (!text) return null;
+  const zhDigits: Record<string, number> = {
+    一: 1, 二: 2, 兩: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10,
+  };
+  const patterns: Array<[RegExp, (m: RegExpMatchArray) => number]> = [
+    [/(?:family|household|party|group|table) of (\d{1,2})\b/i, (m) => Number(m[1])],
+    [/\b(\d{1,2})\s*(?:people|persons?|adults?|members?|servings?|of us|diners)\b/i, (m) => Number(m[1])],
+    [/\bwe are (\d{1,2})\b/i, (m) => Number(m[1])],
+    [/(\d{1,2})\s*(?:人|口|位|個人|个人)/, (m) => Number(m[1])],
+    [/([一二兩两三四五六七八九十])\s*(?:人|口|位|個人|个人)/, (m) => zhDigits[m[1]!]!],
+  ];
+  for (const [re, pick] of patterns) {
+    const m = text.match(re);
+    if (!m) continue;
+    const n = pick(m);
+    if (Number.isInteger(n) && n >= 1 && n <= 12) return n;
+  }
+  return null;
+}

@@ -112,6 +112,7 @@ const STRINGS = {
   items: { en: 'item(s)', zh: '項', es: 'artículo(s)', fr: 'article(s)', de: 'Artikel', ja: '個' },
   updates: { en: 'update(s)', zh: '項更新', es: 'actualización(es)', fr: 'mise(s) à jour', de: 'Aktualisierung(en)', ja: '件の更新' },
   missingIngredients: { en: 'missing ingredients', zh: '缺少的食材', es: 'ingredientes que faltan', fr: 'ingrédients manquants', de: 'fehlende Zutaten', ja: '足りない食材' },
+  thenAddMissing: { en: 'then add missing ingredients to the shopping list', zh: '然後把缺少的食材加入購物清單', es: 'luego añadir los ingredientes que faltan a la lista de compras', fr: 'puis ajouter les ingrédients manquants à la liste de courses', de: 'dann fehlende Zutaten zur Einkaufsliste hinzufügen', ja: '続けて足りない食材を買い物リストに追加' },
   updatePreferences: { en: 'update preferences', zh: '更新偏好設定', es: 'actualizar preferencias', fr: 'mettre à jour les préférences', de: 'Einstellungen aktualisieren', ja: '設定を更新' },
   recipe: { en: 'recipe', zh: '食譜', es: 'receta', fr: 'recette', de: 'Rezept', ja: 'レシピ' },
   statusPlanning: { en: 'Planning your week…', zh: '正在規劃你的一週餐點…', es: 'Planificando tu semana…', fr: 'Je planifie ta semaine…', de: 'Plane deine Woche…', ja: '1週間の献立を考えています…' },

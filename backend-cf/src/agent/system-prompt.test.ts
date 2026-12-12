@@ -67,7 +67,7 @@ describe('buildCookingAssistantSystemPrompt', () => {
 
   it('forbids meta-commentary and self-audit about tools / earlier replies', () => {
     const p = prompt();
-    expect(p).toMatch(/notes in square brackets are internal bookkeeping/);
+    expect(p).toMatch(/<internal_notes>.*internal bookkeeping/);
     expect(p).toMatch(/NEVER write meta-commentary about your tools or earlier replies/);
     expect(p).toMatch(/Only retract a fact if the user explicitly challenges it AND a fresh read/);
     // removed self-audit invitations
@@ -134,7 +134,7 @@ describe('buildCookingAssistantSystemPrompt', () => {
   });
 
   it('is much shorter than the previous prompt', () => {
-    expect(COOKING_ASSISTANT_SYSTEM_PROMPT.split(/\s+/).length).toBeLessThan(1100);
+    expect(COOKING_ASSISTANT_SYSTEM_PROMPT.split(/\s+/).length).toBeLessThan(1250);
   });
 });
 

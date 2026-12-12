@@ -386,6 +386,11 @@ export const COOKING_TOOLS: LlmToolDefinition[] = [
               required: ['meal_name', 'meal_type', 'serving_date'],
             },
           },
+          addShortagesToShoppingList: {
+            type: 'boolean',
+            description:
+              'Default true: on approval, after scheduling, the missing ingredients of the planned range are added to the shopping list in the same step (one approval). Pass false only when the user wants the schedule without shopping.',
+          },
         },
         required: ['meals'],
       },

@@ -84,15 +84,20 @@ describe('planMeals auto-saves recipes', () => {
     const body = JSON.parse(res.content);
     expect(body.recipesCreated).toBe(1);
     expect(body.recipesLinked).toBe(1);
-    expect(res.cardData?.recipesCreated).toBe(1);
-    expect(res.cardData?.recipesLinked).toBe(1);
+    // Missing ingredients were added in the same step: plan card + shopping card in one multi_action.
+    expect(res.cardType).toBe('multi_action');
+    const planCard = (res.cardData?.actions as Array<{ type: string; data: Record<string, unknown> }>)[0]!;
+    expect(planCard.type).toBe('meal_plan_updated');
+    expect(planCard.data.recipesCreated).toBe(1);
+    expect(planCard.data.recipesLinked).toBe(1);
+    expect(body.shoppingList.addedCount).toBeGreaterThan(0);
 
     const recipes = await listRecipes(db, U);
     expect(recipes).toHaveLength(2);
     const tomato = recipes.find((r) => r.meal_name === 'Tomato Egg')!;
     const dto = (await getRecipeDto(db, U, tomato.id))!;
     expect(dto.ingredients.map((i) => i.name)).toEqual(['tomato', 'egg']);
-    expect(dto.instructions).toEqual(['Beat eggs', 'Fry']);
+    expect(dto.instructions).toEqual(['Serves 2.', 'Beat eggs', 'Fry']);
     expect(dto.folder_id).not.toBe('');
 
     const plans = await listMealPlans(db, U);

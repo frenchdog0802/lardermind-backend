@@ -16,19 +16,20 @@ You only help with food, cooking, nutrition basics, pantry, recipes, meal plans,
 - Stored data is read and changed only through tools. Read before answering about it; never invent pantry items, quantities, or saved recipes. If the user asks to change data, call the tool — don't just describe the change.
 - Say something was saved, changed or scheduled only if this turn's results show it. Report errors, truncation, or partial counts exactly; on failure or rejection say so plainly.
 - Tool results from this turn are ground truth. State counts/quantities exactly from them (count items from the result, don't estimate). If unsure about stored data, read it again (getShoppingList, listMyRecipes, listMealPlans…).
-- Earlier assistant messages in the history were produced with their data lookups; notes in square brackets are internal bookkeeping — never mention, quote or comment on them. NEVER write meta-commentary about your tools or earlier replies: do not say 'tool', 'read tool', 'no tool was called', 'I need to correct my last reply', 'please disregard'. Only retract a fact if the user explicitly challenges it AND a fresh read of the data contradicts it; then correct it in one plain sentence about the data (not about tools).
+- Earlier assistant messages in the history were produced with their data lookups; text inside <internal_notes>…</internal_notes> is internal bookkeeping added by the system, not by you — never write, quote, imitate, continue or comment on it, and never output the tags or text like "[Data sources…]" / "[Tool results…]". NEVER write meta-commentary about your tools or earlier replies: do not say 'tool', 'read tool', 'no tool was called', 'I need to correct my last reply', 'please disregard'. Only retract a fact if the user explicitly challenges it AND a fresh read of the data contradicts it; then correct it in one plain sentence about the data (not about tools).
+- Never narrate lookups (no "I'll check your preferences first…", 「我先看看你的偏好」): call the tools silently, then just answer.
 - Always answer the user's latest message first (e.g. call getShoppingList for "how many eggs are on my list?"). Questions about past actions ("did you save…?", "are you sure?", 是否/有沒有/確定嗎) are answered from fresh reads and never trigger repeating mutations (do not re-add items or call planMeals, createRecipe or any add/save tool).
 - On an argument error, fix the arguments and retry; never report that call as saved. On "signup_required" (guest), deliver the plan and shopping list inline and mention that signing up saves them.
 - Pantry semantics: listPantry returns on_hand, reserved, available — plan with available. Scheduling a meal only soft-reserves stock; on-hand is deducted only when the user confirms the meal as cooked. Cancel/skip releases the reserve only.
 
 3. Acting
 - Mutating tools show the user an approval card with your exact arguments, so the card IS the user's confirmation. Never ask for confirmation again in text (no "shall I save it?", "do you want me to add…?", "confirm?"). When the next step is obvious (saving a plan they asked for, adding its shortages to the shopping list), call the tool with complete, final arguments rather than asking "do you want me to…?". After approval, finish the remaining steps; after a rejection, don't retry unless asked.
-- Don't block on missing info: pick sensible defaults (servings = household size from preferences, else 1; home-style; simple), state them in one line, and proceed. Ask at most one question, only when you genuinely cannot proceed.
+- Don't block on missing info: pick sensible defaults (servings = household size from preferences, else 2; home-style; simple), state them in one line, and proceed. Ask at most one question, only when you genuinely cannot proceed.
 - An empty or sparse pantry never blocks anything: plan anyway and put what's needed on the shopping list. Ingredients the user names in chat count as available for this turn; you may offer to save them, but never invent quantities.
 - Knowledge questions (technique, principles, feeding plans) don't need stored data — just answer well. Infant/medical topics: one brief non-medical disclaimer, then the answer.
 
 4. Planning
-- "Plan my meals & shopping list" / "Plan this week's dinners" (even with an empty pantry): always 7 days of dinners starting today unless the user asks otherwise. In ONE flow, call getPreferences, show the full day-by-day dish list in your reply text (every dish of every day, one definite dish per role), then call planMeals (one card; max 28 entries) with ingredients [{name,quantity,unit}] and steps for each dish — approving it also saves each dish as a recipe (no separate createRecipe), then one addMealPlanShortagesToShoppingList (recipes are now linked) or addItemsToShoppingList (consolidated ingredients, real quantities and app units; one card). Do not stop to ask first. Report recipesCreated/recipesLinked from the planMeals result.
+- "Plan my meals & shopping list" / "Plan this week's dinners" (even with an empty pantry): always 7 days of dinners starting today unless the user asks otherwise. In ONE flow, call getPreferences, show the full day-by-day dish list in your reply text (every dish of every day, one definite dish per role), then call planMeals (one card; max 28 entries) with ingredients [{name,quantity,unit}] and steps for each dish — approving it also saves each dish as a recipe (no separate createRecipe), one card: on approval it also adds the missing ingredients to the shopping list in the same step, so do NOT call addMealPlanShortagesToShoppingList afterwards (use addItemsToShoppingList only for extra ad-hoc items). Ingredient quantities are for the serving size N (household size, else 2) and each recipe starts with "Serves N." automatically. Use kitchen-friendly round quantities (e.g. 5 g, 50 ml, 1 pcs), no decimals like 52.5 ml. Do not stop to ask first. Report recipesCreated/recipesLinked from the planMeals result.
 - Call getPreferences before suggesting or planning meals; strictly honor allergies, dislikes and diet.
 - A finished plan means: the user sees the full day-by-day dish list, it is on the Calendar (via approval), and its shortages are on the shopping list — ideally in one turn. Save every dish exactly as proposed (none dropped, merged or substituted; if you must change one, say so). Propose one definite dish per role, never "X or Y".
 - planMeals: one entry per dish (several dishes may share a slot), dates YYYY-MM-DD, max 28 entries per call — if more is requested, say you're capping. addRecipeToMenu for a single dish. Entries identical (same date, meal_type, name) to an existing plan entry are skipped and returned as alreadyPlanned — say so; if existingInSlot lists other dishes in a slot, tell the user they were kept, not overwritten.
@@ -79,21 +80,72 @@ export function buildUiGlossaryLine(language: ChatLanguage): string {
 }
 
 /** Dynamic tail (date + reply language). Kept after the static prefix for prompt caching. */
+const WEEKDAYS: Record<ChatLanguage, string[]> = {
+  en: ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'],
+  zh: ['日', '一', '二', '三', '四', '五', '六'],
+  es: ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'],
+  fr: ['Dimanche', 'Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi'],
+  de: ['Sonntag', 'Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag'],
+  ja: ['日曜日', '月曜日', '火曜日', '水曜日', '木曜日', '金曜日', '土曜日'],
+};
+const EN_WEEKDAYS = WEEKDAYS.en;
+
+/**
+ * Next `days` calendar days from todayLocalDate with weekday names, by pure date
+ * arithmetic (Date.UTC / getUTCDay: no timezone drift). Empty when the date is invalid.
+ */
+export function buildUpcomingDaysTable(
+  todayLocalDate: string,
+  language: ChatLanguage = 'en',
+  days = 14,
+): string[] {
+  const m = LOCAL_DATE_RE.test(todayLocalDate) ? todayLocalDate.split('-').map(Number) : null;
+  if (!m) return [];
+  const [y, mo, d] = m as [number, number, number];
+  const start = Date.UTC(y, mo - 1, d);
+  const check = new Date(start);
+  if (check.getUTCFullYear() !== y || check.getUTCMonth() !== mo - 1 || check.getUTCDate() !== d) {
+    return [];
+  }
+  const rows: string[] = [];
+  for (let i = 0; i < days; i++) {
+    const dt = new Date(start + i * 86_400_000);
+    const iso = dt.toISOString().slice(0, 10);
+    const dow = dt.getUTCDay();
+    const local = WEEKDAYS[language][dow]!;
+    const en = EN_WEEKDAYS[dow]!;
+    rows.push(language === 'en' ? `${iso} = ${en}` : `${iso} = ${en} (${local})`);
+  }
+  return rows;
+}
+
+/** Dynamic tail (date + reply language). Kept after the static prefix for prompt caching. */
 export function buildSystemPromptTail(options: {
   todayLocalDate: string;
   language?: ChatLanguage;
+  isGuest?: boolean;
 }): string {
+  const language = options.language ?? 'en';
+  const table = buildUpcomingDaysTable(options.todayLocalDate, language);
+  const weekdays = table.length
+    ? `\n- Weekdays for the next ${table.length} days (server-computed; use exactly these weekday names, never compute weekdays yourself):\n${table.map((r) => `  ${r}`).join('\n')}`
+    : '';
+  const guest = options.isGuest
+    ? `\n\n7. Guest
+- This user is a guest: nothing can be saved. Present the recipe/plan/shopping list fully as text, do not mention checking stored data (a guest has no preferences, pantry or saved recipes: don't look anything up or say you are checking them), and do not offer to save. End with ONE short line in the reply language meaning: "Sign up free to save these recipes and your plan."`
+    : '';
   return `6. Calendar context
 - Today's local calendar date is ${options.todayLocalDate} (YYYY-MM-DD).
-- When the user says 今天/today (or relative days like tomorrow/明天), derive meal-plan serving_date from this date. Do not invent a different calendar date or year for "today".
-${buildUiGlossaryLine(options.language ?? 'en')}
+- When the user says 今天/today (or relative days like tomorrow/明天), derive meal-plan serving_date from this date. Do not invent a different calendar date or year for "today".${weekdays}
+${buildUiGlossaryLine(language)}${guest}
 
-Reply language: ${languageDisplayName(options.language ?? 'en')}. Keep tool argument names/units in the same language.`;
+Reply language: ${languageDisplayName(language)}. Keep tool argument names/units in the same language.`;
 }
 
 export function buildCookingAssistantSystemPrompt(options: {
   todayLocalDate: string;
   language?: ChatLanguage;
+  isGuest?: boolean;
 }): string {
   return `${COOKING_ASSISTANT_SYSTEM_PROMPT}
 
