@@ -1,5 +1,6 @@
 import type { ChatLanguage } from '../agent/language';
 import { nowUnixSeconds } from '../lib/time';
+import { TOOLS_RUN_KEY, dataSourcesNote, parseToolsRun } from '../agent/tool-runs';
 
 /** Stored default session title; also the auto-title sentinel. */
 export const DEFAULT_CHAT_TITLE = 'New chat';
@@ -266,6 +267,13 @@ export async function deleteSession(
   return (result.meta.changes ?? 0) > 0;
 }
 
+/** card_data for API clients: the reserved bookkeeping key is removed; empty means omitted. */
+function publicCardData(raw: string | null): { cardData?: Record<string, unknown> } {
+  if (!raw) return {};
+  const { [TOOLS_RUN_KEY]: _omit, ...rest } = JSON.parse(raw) as Record<string, unknown>;
+  return Object.keys(rest).length > 0 ? { cardData: rest } : {};
+}
+
 function toHistoryDto(row: AiMessageRow): HistoryMessageDto {
   return {
     id: row.id,
@@ -273,9 +281,7 @@ function toHistoryDto(row: AiMessageRow): HistoryMessageDto {
     content: row.content,
     createdAt: row.created_at,
     ...(row.response_type ? { responseType: row.response_type } : {}),
-    ...(row.card_data
-      ? { cardData: JSON.parse(row.card_data) as Record<string, unknown> }
-      : {}),
+    ...publicCardData(row.card_data),
   };
 }
 
@@ -496,6 +502,15 @@ export function toolEvidenceNote(
   return `${EVIDENCE_PREFIX}${body}]`;
 }
 
+function toolRunsOf(cardDataJson: string | null | undefined) {
+  if (!cardDataJson) return [];
+  try {
+    return parseToolsRun(rec(JSON.parse(cardDataJson))[TOOLS_RUN_KEY]);
+  } catch {
+    return [];
+  }
+}
+
 export async function getRecentMessagesForModel(
   db: D1Database,
   userId: string,
@@ -523,10 +538,15 @@ export async function getRecentMessagesForModel(
     if (rows[i]!.role === 'assistant') laterAssistant = true;
   }
   return rows.map((row, i) => {
-      const note =
-        row.role === 'assistant'
-          ? toolEvidenceNote(row.response_type, row.card_data, laterFlags[i])
-          : '';
+      let note = '';
+      if (row.role === 'assistant') {
+        note = [
+          toolEvidenceNote(row.response_type, row.card_data, laterFlags[i]),
+          dataSourcesNote(toolRunsOf(row.card_data)),
+        ]
+          .filter(Boolean)
+          .join('\n');
+      }
       return {
         role: row.role as 'user' | 'assistant',
         content: note ? `${row.content}\n\n${note}` : row.content,

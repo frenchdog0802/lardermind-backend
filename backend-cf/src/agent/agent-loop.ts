@@ -49,6 +49,14 @@ import { GUEST_TOOL_ALLOWLIST, isGuestAllowedTool } from './tools/guest-allowlis
 import { aggregateCard, type ToolCardEvent } from './tools/cards';
 import { executeTool, type ToolExecResult } from './tools/execute';
 import { isMutatingTool, toPendingTools } from './tools/hitl';
+import {
+  RETRY_ANSWER_LINE,
+  historyHasEvidence,
+  looksLikeSelfRetraction,
+  stripLeakedNotes,
+  summarizeToolRuns,
+  withToolsRun,
+} from './tool-runs';
 import { invalidArgsToolContent, validateToolArgs } from './tools/validate-args';
 import { recheckMutatingTargets } from './tools/recheck-targets';
 import { normalizeToolCallArgs } from './tools/normalize-args';
@@ -287,6 +295,35 @@ async function answerInvalidMutatingBatch(
   }
 }
 
+/**
+ * Output guard: a reply that retracts earlier answers / talks about tools although the history
+ * proves the lookups happened is re-asked once; leaked bookkeeping notes are stripped.
+ */
+export async function guardReplyText(
+  env: Env,
+  messages: LlmMessage[],
+  text: string,
+  complete: CompleteChatFn,
+  profile: LlmProfile = 'chat',
+): Promise<{ text: string; replaced: boolean }> {
+  const cleaned = stripLeakedNotes(text) || text;
+  if (!looksLikeSelfRetraction(cleaned) || !historyHasEvidence(messages)) {
+    return { text: cleaned, replaced: false };
+  }
+  try {
+    const retry = await complete({
+      env,
+      profile,
+      messages: [...messages, { role: 'system', content: RETRY_ANSWER_LINE }],
+    });
+    const retried = stripLeakedNotes(retry.content ?? '');
+    if (retried && !looksLikeSelfRetraction(retried)) return { text: retried, replaced: true };
+  } catch {
+    // keep the original reply
+  }
+  return { text: cleaned, replaced: false };
+}
+
 async function finalizeText(
   env: Env,
   messages: LlmMessage[],
@@ -322,6 +359,7 @@ async function finalizeText(
       wrap.content.trim() ||
       'Done. Let me know if you need anything else.';
   }
+  text = (await guardReplyText(env, messages, text, complete, profile)).text;
 
   const card = aggregateCard(cardEvents);
   return {
@@ -358,6 +396,8 @@ async function runToolLoop(
   originalUserMessage: string,
   options: Parameters<typeof runToolLoopInner>[8] = {},
 ): Promise<AgentTurnResult> {
+  const guardState = { replaced: false };
+  options = { ...options, guardState };
   const hooks = options.stream;
   if (!hooks?.onTextDelta) {
     return runToolLoopInner(
@@ -382,7 +422,9 @@ async function runToolLoop(
       ...turn,
       response: {
         ...turn.response,
-        message: mergeStreamedText(streamed, turn.response.message),
+        message: guardState.replaced
+          ? turn.response.message
+          : mergeStreamedText(streamed, turn.response.message),
       },
     };
   }
@@ -407,6 +449,7 @@ async function runToolLoopInner(
     language?: ChatLanguage;
     profile?: LlmProfile;
     stream?: AgentStreamHooks;
+    guardState?: { replaced: boolean };
   } = {},
 ): Promise<AgentTurnResult> {
   const language = options.language ?? 'en';
@@ -507,9 +550,15 @@ async function runToolLoopInner(
         };
       }
 
-      const text =
-        result.content.trim() ||
-        'Sorry, I could not generate a reply. Please try again.';
+      const guarded = await guardReplyText(
+        env,
+        messages,
+        result.content.trim() || 'Sorry, I could not generate a reply. Please try again.',
+        complete,
+        profile,
+      );
+      if (guarded.replaced && options.guardState) options.guardState.replaced = true;
+      const text = guarded.text;
       const card = aggregateCard(cardEvents);
       return {
         kind: 'complete',
@@ -660,9 +709,15 @@ async function continueAfterApproval(
     });
 
     if (result.toolCalls.length === 0) {
-      const text =
-        result.content.trim() ||
-        'Done. Let me know if you need anything else.';
+      const text = (
+        await guardReplyText(
+          env,
+          messages,
+          result.content.trim() || 'Done. Let me know if you need anything else.',
+          complete,
+          profile,
+        )
+      ).text;
       const card = aggregateCard(cardEvents);
       return {
         kind: 'complete',
@@ -920,10 +975,7 @@ export async function runAgentTurn(
         role: 'assistant',
         content: turn.response.message,
         responseType: turn.response.type,
-        cardData:
-          Object.keys(turn.response.data).length > 0
-            ? turn.response.data
-            : undefined,
+        cardData: withToolsRun(turn.response.data, summarizeToolRuns(messages)),
       });
       await releaseSessionLock(db, input.userId, input.sessionId);
     } else if (turn.kind === 'interrupt') {
@@ -933,12 +985,15 @@ export async function runAgentTurn(
         role: 'assistant',
         content: turn.message,
         responseType: 'interrupt',
-        cardData: {
-          sessionId: turn.data.sessionId,
-          interruptId: turn.data.interruptId,
-          expiresAt: turn.data.expiresAt,
-          pendingTools: turn.data.pendingTools,
-        },
+        cardData: withToolsRun(
+          {
+            sessionId: turn.data.sessionId,
+            interruptId: turn.data.interruptId,
+            expiresAt: turn.data.expiresAt,
+            pendingTools: turn.data.pendingTools,
+          },
+          summarizeToolRuns(messages),
+        ),
       });
       // interrupt: keep lock + pending
     }
@@ -1424,8 +1479,7 @@ export async function resumeAgentTurn(
       sessionId: input.sessionId,
       content: response.message,
       responseType: response.type,
-      cardData:
-        Object.keys(response.data).length > 0 ? response.data : undefined,
+      cardData: withToolsRun(response.data, summarizeToolRuns(messages)),
     });
     await finishHitlCheckpoint(db, input.userId, input.sessionId, claimToken, {
       ...partial,

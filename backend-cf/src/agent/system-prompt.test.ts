@@ -1,3 +1,4 @@
+import { MUTATION_NO_TOOL_FALLBACK } from './tools/mutating-intent';
 import { describe, expect, it } from 'vitest';
 import {
   buildCookingAssistantSystemPrompt,
@@ -52,18 +53,35 @@ describe('buildCookingAssistantSystemPrompt', () => {
     const p = prompt();
     expect(p).toMatch(/read and changed only through tools/);
     expect(p).toMatch(/call the tool — don't just describe the change/);
-    expect(p).toMatch(/only if a tool result shows it/);
+    expect(p).toMatch(/only if this turn's results show it/);
     expect(p).toMatch(/Report errors, truncation, or partial counts exactly/);
-    expect(p).toMatch(/notes in history are ground truth/);
-    expect(p).toMatch(/never retract a correct answer/);
-    expect(p).toMatch(/Say "saved" only after a success tool result/);
+    expect(p).toMatch(/Tool results from this turn are ground truth/);
     expect(p).toMatch(/do not re-add items/);
-    expect(p).toMatch(/NEVER a request to repeat them/);
+    expect(p).toMatch(/never trigger repeating mutations/);
     expect(p).toMatch(/answer the user.s latest message first/i);
     expect(p).toMatch(/getShoppingList/);
     expect(p).toMatch(/never invent pantry items, quantities, or saved recipes/);
     expect(p).toMatch(/never report that call as saved/);
     expect(p).toMatch(/soft-reserves/);
+  });
+
+  it('forbids meta-commentary and self-audit about tools / earlier replies', () => {
+    const p = prompt();
+    expect(p).toMatch(/notes in square brackets are internal bookkeeping/);
+    expect(p).toMatch(/NEVER write meta-commentary about your tools or earlier replies/);
+    expect(p).toMatch(/Only retract a fact if the user explicitly challenges it AND a fresh read/);
+    // removed self-audit invitations
+    expect(p).not.toMatch(/never claim you made something up or never called tools/i);
+    expect(p).not.toMatch(/Say "saved" only after a success tool result/);
+    // user-visible fallbacks never mention tools
+    expect(MUTATION_NO_TOOL_FALLBACK).not.toMatch(/tool/i);
+  });
+
+  it('declines off-topic requests politely', () => {
+    const p = prompt();
+    expect(p).toMatch(/You only help with food, cooking/);
+    expect(p).toMatch(/politely decline in one sentence/);
+    expect(p).toMatch(/Never write the off-topic content/);
   });
 
   it('the approval card IS the confirmation; no second confirmation in text', () => {

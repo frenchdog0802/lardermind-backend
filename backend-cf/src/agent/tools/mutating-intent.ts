@@ -135,7 +135,7 @@ export const MUTATION_TOOL_NUDGE =
   'You must call the appropriate tool to apply this change. Do not claim any data was saved or updated without calling a tool.';
 
 export const MUTATION_NO_TOOL_FALLBACK =
-  'I could not update your data because no tool was started. Nothing was saved. Please try again, or make the change in Kitchen Inventory / the relevant screen.';
+  'I could not update your data this time. Nothing was saved. Please try again, or make the change in Kitchen Inventory / the relevant screen.';
 
 /** Model claimed a write succeeded (Chinese/English) without tools — prefer hard fallback. */
 export function looksLikeFalseMutationSuccess(text: string): boolean {
