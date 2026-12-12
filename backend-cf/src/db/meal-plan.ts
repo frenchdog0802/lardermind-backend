@@ -103,9 +103,19 @@ function mealAvailabilityEntry(
   };
 }
 
+export type UnresolvedMeal = {
+  meal_name: string;
+  serving_date: string;
+  reason: 'no_linked_recipe' | 'recipe_has_no_ingredients';
+};
+
 export type WeekAvailabilityResult = {
   meals: MealAvailabilityEntry[];
   weekShortages: MealConfirmShortage[];
+  /** Ingredient names the pantry fully covers (not in weekShortages). */
+  coveredByPantry: string[];
+  /** Active meals whose needs could not be computed (they add nothing to the shortages). */
+  unresolvedMeals: UnresolvedMeal[];
 };
 
 /** Mutable pantry quantity used for week preview (never written to DB). */
@@ -133,7 +143,23 @@ export type PantrySoftReserveEntry = {
 export type AllocateAgainstPoolResult = {
   status: MealAvailabilityStatus;
   shortages: MealConfirmShortage[];
+  /** Ingredient names fully covered by the pantry (nothing to buy). */
+  covered?: string[];
 };
+
+/**
+ * Comparison key for dish names: case, surrounding/duplicate whitespace and punctuation
+ * insensitive ("Green  salad!" == "green salad"), so a model-written dish name still finds
+ * the saved recipe and the pantry check runs.
+ */
+export function normalizeRecipeName(name: string | null | undefined): string {
+  return (name ?? '')
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[\p{P}\p{S}]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
 
 function quantityFromRow(raw: string | null): number {
   if (raw == null || raw === '') return 0;
@@ -329,6 +355,7 @@ export function allocateIngredientsAgainstPool(
   }
 
   const shortages: MealConfirmShortage[] = [];
+  const covered: string[] = [];
   for (const ing of ingredients ?? []) {
     const needed = quantityFromRow(ing.quantity);
     const unit = ing.unit ?? 'pcs';
@@ -381,12 +408,15 @@ export function allocateIngredientsAgainstPool(
         available: roundQty(needed - remaining),
         unit,
       });
+    } else {
+      covered.push(ing.name);
     }
   }
 
   return {
     status: shortages.length > 0 ? 'short' : 'ok',
     shortages,
+    covered,
   };
 }
 
@@ -465,10 +495,10 @@ export async function resolvePlanRecipe(
     const byId = await getRecipe(db, userId, plan.recipe_id);
     if (byId) return byId;
   }
-  const name = plan.meal_name?.trim().toLowerCase();
+  const name = normalizeRecipeName(plan.meal_name);
   if (!name) return null;
   const rows = await listRecipes(db, userId);
-  return rows.find((r) => r.meal_name.trim().toLowerCase() === name) ?? null;
+  return rows.find((r) => normalizeRecipeName(r.meal_name) === name) ?? null;
 }
 
 function matchPlanRecipe(
@@ -479,9 +509,9 @@ function matchPlanRecipe(
     const byId = rows.find((r) => r.id === plan.recipe_id);
     if (byId) return byId;
   }
-  const name = plan.meal_name?.trim().toLowerCase();
+  const name = normalizeRecipeName(plan.meal_name);
   if (!name) return null;
-  return rows.find((r) => r.meal_name.trim().toLowerCase() === name) ?? null;
+  return rows.find((r) => normalizeRecipeName(r.meal_name) === name) ?? null;
 }
 
 /**
@@ -537,6 +567,8 @@ export async function computeWeekAvailability(
     plans.filter((p) => ACTIVE_PLAN_STATUSES.has(p.status)),
   );
   const shortfallLists: MealConfirmShortage[][] = [];
+  const covered = new Map<string, string>();
+  const unresolvedMeals: UnresolvedMeal[] = [];
 
   for (const plan of plans) {
     if (!ACTIVE_PLAN_STATUSES.has(plan.status)) {
@@ -547,7 +579,19 @@ export async function computeWeekAvailability(
     const hit = resolved.get(plan.id);
     if (!hit) {
       meals.push(mealAvailabilityEntry(plan, 'unknown', []));
+      unresolvedMeals.push({
+        meal_name: plan.meal_name,
+        serving_date: plan.serving_date,
+        reason: 'no_linked_recipe',
+      });
       continue;
+    }
+    if (hit.ingredients.length === 0) {
+      unresolvedMeals.push({
+        meal_name: plan.meal_name,
+        serving_date: plan.serving_date,
+        reason: 'recipe_has_no_ingredients',
+      });
     }
 
     const result = allocateIngredientsAgainstPool(hit.ingredients, pool, {
@@ -560,11 +604,16 @@ export async function computeWeekAvailability(
     if (result.shortages.length > 0) {
       shortfallLists.push(result.shortages);
     }
+    for (const name of result.covered ?? []) covered.set(nameKey(name), name);
   }
 
+  const weekShortages = aggregateWeekShortages(shortfallLists);
+  const short = new Set(weekShortages.map((s) => nameKey(s.name)));
   return {
     meals,
-    weekShortages: aggregateWeekShortages(shortfallLists),
+    weekShortages,
+    coveredByPantry: [...covered].filter(([k]) => !short.has(k)).map(([, n]) => n),
+    unresolvedMeals,
   };
 }
 

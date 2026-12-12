@@ -69,7 +69,7 @@ describe('buildCookingAssistantSystemPrompt', () => {
     const p = prompt();
     expect(p).toMatch(/<internal_notes>.*system bookkeeping/);
     expect(p).toMatch(/never doubt or disown them/);
-    expect(p).toMatch(/Never state what earlier replies did or did not check/);
+    expect(p).toMatch(/never state what earlier replies did or did not check/);
     expect(p).toMatch(/NEVER write meta-commentary about your tools or earlier replies/);
     expect(p).toMatch(/Correct a fact only if a fresh read contradicts it/);
     // removed self-audit invitations

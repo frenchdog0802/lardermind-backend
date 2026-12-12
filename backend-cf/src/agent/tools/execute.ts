@@ -26,6 +26,7 @@ import {
   MEAL_NAME_REQUIRED_MESSAGE,
   MealPlanValidationError,
   listMealPlans,
+  normalizeRecipeName,
   normalizeUnitKey,
   resolvePlanRecipe,
   toMealPlanDto,
@@ -187,6 +188,38 @@ export function shortagesToShoppingItems(
   return out;
 }
 
+const SKIP_REASON_TEXT: Record<string, string> = {
+  already_on_list: 'already on the shopping list',
+  covered_by_pantry: 'covered by the pantry',
+  tap_water: 'tap water is not shopped for',
+  no_linked_recipe: 'meal has no saved recipe, so its ingredients could not be checked',
+  recipe_has_no_ingredients: 'recipe has no ingredients, so nothing could be checked',
+};
+
+/** Plain-English account of what was added and what was skipped (and why) for the model. */
+export function skippedSummary(
+  added: number,
+  skipped: Array<{ name: string; reason: string }>,
+): string {
+  const byReason = new Map<string, string[]>();
+  for (const s of skipped) byReason.set(s.reason, [...(byReason.get(s.reason) ?? []), s.name]);
+  const parts = [...byReason].map(
+    ([reason, names]) => `${names.join(', ')}: ${SKIP_REASON_TEXT[reason] ?? reason}`,
+  );
+  const onlyOnList = skipped.length > 0 && skipped.every((s) => s.reason === 'already_on_list');
+  return [
+    `${added} item(s) added.`,
+    parts.length ? `Skipped — ${parts.join('; ')}.` : 'Nothing skipped.',
+    added === 0 && !onlyOnList
+      ? 'Do NOT say everything is already on the list; state the real reasons above.'
+      : added === 0
+        ? 'Everything needed is already on the list.'
+        : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+}
+
 /**
  * Shortage-only shopping fill for a date range: the same week calculation the
  * calendar shows (needed minus on-hand, unit- and name-aware), minus what is
@@ -213,7 +246,7 @@ async function executeAddMealPlanShortages(
   );
 
   const created = [];
-  const skipped: Array<{ name: string; reason: string }> = [];
+  const skipped: Array<{ name: string; reason: string; meal_name?: string }> = [];
   let mergedCount = 0;
   for (const item of wanted) {
     const key = ingredientNameKey(item.name);
@@ -241,6 +274,12 @@ async function executeAddMealPlanShortages(
     created.push(toShoppingListItemDto(row));
   }
 
+  // Everything not added is reported with a reason, so a reply can never claim
+  // "all already on your list" for items the pantry covers or that could not be computed.
+  for (const name of week.coveredByPantry) skipped.push({ name, reason: 'covered_by_pantry' });
+  for (const m of week.unresolvedMeals) {
+    skipped.push({ name: m.meal_name, reason: m.reason, meal_name: m.meal_name });
+  }
   const cardType = TOOL_CARD_TYPES.addMealPlanShortagesToShoppingList!;
   const totalCount = (await listShoppingListItems(db, userId)).length;
   return {
@@ -250,6 +289,7 @@ async function executeAddMealPlanShortages(
       addedCount: created.length,
       totalCount,
       skipped,
+      summary: skippedSummary(created.length, skipped),
       note: 'Only missing quantities (needed minus on hand) were added.',
     }),
     cardType,
@@ -787,7 +827,7 @@ async function executePlanMeals(
   const createdRecipeIds = new Set<string>();
   const existingInSlot = await existingNamesInSlots(db, userId, slice);
   const alreadyPlanned: Array<{ serving_date: string; meal_type: string; meal_name: string }> = [];
-  const normName = (n: string) => n.trim().toLowerCase().replace(/\s+/g, ' ');
+  const normName = normalizeRecipeName;
   let servings: number | null = null;
   const servesLine = async (): Promise<string> => {
     if (servings == null) {
@@ -968,6 +1008,8 @@ async function executePlanMeals(
                   addedCount: shoppingAdded,
                   totalCount: shoppingData.totalCount,
                   items: shoppingData.items,
+                  skipped: shoppingData.skipped,
+                  summary: shoppingData.summary,
                   note: 'Missing ingredients for the planned range were added to the shopping list in this same step; do not call addMealPlanShortagesToShoppingList again.',
                 },
           }
@@ -1172,7 +1214,7 @@ export async function executeTool(
       }
       const existing = await listRecipes(db, userId, mealName);
       const exact = existing.find(
-        (r) => r.meal_name.trim().toLowerCase() === mealName.toLowerCase(),
+        (r) => normalizeRecipeName(r.meal_name) === normalizeRecipeName(mealName),
       );
       if (exact) {
         return {
