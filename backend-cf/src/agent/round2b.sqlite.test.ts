@@ -164,7 +164,13 @@ describe('roundKitchenQuantity / household size', () => {
     expect(roundKitchenQuantity(306, 'g')).toBe(310);
     expect(roundKitchenQuantity(4.3, 'g', 'up')).toBe(5);
     expect(roundKitchenQuantity(52.5, 'ml', 'up')).toBe(55);
-    expect(roundKitchenQuantity(101, 'g', 'up')).toBe(110);
+    expect(roundKitchenQuantity(101, 'g', 'up')).toBe(105);
+    expect(roundKitchenQuantity(201, 'g', 'up')).toBe(210);
+    expect(roundKitchenQuantity(12, 'g')).toBe(12);
+    expect(roundKitchenQuantity(37, 'g', 'up')).toBe(37);
+    expect(roundKitchenQuantity(130, 'ml')).toBe(130);
+    expect(roundKitchenQuantity(52.5, 'g')).toBe(55);
+    expect(roundKitchenQuantity(12.4, 'ml')).toBe(12);
     expect(roundKitchenQuantity(50, 'g', 'up')).toBe(50);
   });
   it('rounds kg/l, spoons and counts', () => {

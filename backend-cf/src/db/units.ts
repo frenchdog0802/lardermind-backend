@@ -392,7 +392,9 @@ export function roundKitchenQuantity(
     return clean(Math.max(min, n * step));
   };
   if (u === 'g' || u === 'ml') {
-    const step = qty < 10 ? 1 : qty < 100 ? 5 : 10;
+    // Small amounts stay exact (whole numbers: a scaled 12 g stays 12 g); coarser steps only
+    // where precision is meaningless: 5 above 50, 10 above 200.
+    const step = qty <= 50 ? 1 : qty <= 200 ? 5 : 10;
     return to(step, 1);
   }
   if (u === 'kg' || u === 'l' || u === 'oz' || u === 'lb') return to(0.25, 0.25);
