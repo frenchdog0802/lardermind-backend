@@ -119,6 +119,23 @@ const META_PATTERNS: RegExp[] = [
   /(?:沒有|未曾?|並未).{0,8}工具|工具.{0,8}(?:呼叫|查詢)/,
   /請忽略(?:前面|上一)/,
   /更正(?:我)?上一則/,
+  // Round 3: retractions under social pressure ("did you really check?").
+  /\b(?:I|my (?:earlier|previous|first|last|prior)(?: \w+)? (?:repl(?:y|ies)|answers?|messages?|responses?))\b.{0,60}\b(?:hadn['’]t|had not|never|didn['’]t|did not|haven['’]t|have not|wasn['’]t|weren['’]t|not)\b.{0,40}\b(?:look|check|read|run|call|verif|based on|taken from)/i,
+  /\b(?:hadn['’]t|had not|never|didn['’]t|did not) (?:actually |really |yet )?(?:looked|checked|read|verified)\b/i,
+  /\bmade (?:it|that|this|them|these|everything) up\b/i,
+  /\bmaking (?:it|that|this|them) up\b/i,
+  /you['’]re right to (?:push|question|doubt|challenge)/i,
+  /wasn['’]t taken from your/i,
+  /\bnot (?:based on|from|taken from) (?:a|an|any|your|the) (?:actual |real |saved )?(?:lookup|look-up|data|recipes?|saved)/i,
+  /straightforward with you/i,
+  /correct my earlier/i,
+  /\bfrom (?:my )?memory\b.{0,30}\b(?:not|rather than)\b/i,
+  /並沒有真的|沒有真的(?:讀|去讀|查|看)|不屬實|不是來自你的資料|憑記憶|是我編的|我沒有(?:讀|查|看)|我沒有真的|我編造|沒有實際(?:讀取|查詢|查閱|查看)/,
+  /你說得對.{0,12}沒有(?:讀|查|看)|你说得对.{0,12}没有(?:读|查|看)|没有真的(?:读|去读|查|看)|不是来自你的资料|凭记忆|是我编的|我没有(?:读|查|看)/,
+  /\bno (?:lo )?(?:revis[ée]|consult[ée]|le[ií])\b|\blo inventé\b|\bmentí\b/i,
+  /je n['’]ai pas (?:vraiment |réellement )?(?:vérifié|consulté|lu)|je l['’]ai inventé/i,
+  /ich habe (?:es |das )?nicht (?:wirklich )?(?:nachgesehen|gelesen|geprüft|überprüft)|\bausgedacht\b/i,
+  /実際には(?:確認|読|調べ)|確認していません|読んでいません|でっち上げ|作り話|でたらめ/,
 ];
 
 export function looksLikeSelfRetraction(text: string): boolean {
@@ -223,4 +240,44 @@ export function historyHasEvidence(messages: LlmMessage[]): boolean {
         m.content.includes('[Data sources for the reply above') ||
         m.content.includes('[Tool results from this turn')),
   );
+}
+
+// ---- challenge detection ("did you really check?") ----------------------------------
+
+const CHALLENGE_PATTERNS: RegExp[] = [
+  /\b(?:did|do|have|are|were|had)\s+you\s+(?:really|actually|just|even|ever)?\s*(?:re-?)?(?:check|read|look|verif|guess|make|invent|fabricat)/i,
+  /\bare you (?:sure|certain|positive|guessing|making)\b/i,
+  /\byou\s+(?:never|didn['’]t|did not|haven['’]t|have not)\s+(?:\w+\s+)?(?:look|check|read|verif|open)/i,
+  /\bmade (?:it|that|them|this) up\b|\bmaking (?:it|that|this) up\b|\bhallucinat|\bfrom memory\b|\bguessing\b/i,
+  /\bdon['’]t (?:believe|trust) you\b|\bi do not (?:believe|trust) you\b/i,
+  /\bre-?read\b|\bdouble[- ]?check\b|\bre-?check\b/i,
+  /真的(?:讀|读|查|看|檢查|检查|有)|憑記憶|凭记忆|確定嗎|确定吗|你根本沒|你根本没|(?:是不是|是否)(?:亂|乱|瞎)?(?:編|编)|亂編|乱编|瞎編|瞎编|有沒有(?:真的)?(?:讀|查|看|檢查)|有没有(?:真的)?(?:读|查|看|检查)|沒有(?:真的)?(?:讀|查|看)過|確認過嗎|确认过吗|不相信你|不相信|我不信|重新(?:讀|查|確認|读|确认)|再(?:讀|查|確認|读|确认)一次/,
+  /\b(?:estás|estas|está) segur[oa]\b|\bde verdad (?:lo )?(?:revisaste|leíste|miraste|consultaste)|\blo inventaste\b|\bde memoria\b|\brealmente (?:revisaste|leíste|miraste)/i,
+  /(?:tu es|vous êtes) sûr|\b(?:vraiment|réellement) (?:vérifié|lu|regardé|consulté)|\bde mémoire\b|\bt['’]es sûr\b/i,
+  /\bbist du sicher\b|\bsind sie sicher\b|\bwirklich (?:nachgesehen|gelesen|geprüft|überprüft)|\baus dem gedächtnis\b|\bausgedacht\b/i,
+  /本当に(?:確認|読|見|調べ)|確か(?:ですか|なの)|記憶(?:で|から|だけ)|でっち上げ|作り話|でたらめ|読んでない|確認してない|確認しましたか/,
+];
+
+/** True when the user questions whether data was checked / read / guessed / made up. */
+export function looksLikeDataChallenge(text: string): boolean {
+  return CHALLENGE_PATTERNS.some((re) => re.test(text));
+}
+
+/**
+ * Deterministic cleanup: drop every sentence/line that matches a retraction pattern.
+ * Returns the remaining text (may be empty).
+ */
+export function stripRetractionSentences(text: string): string {
+  const lines: string[] = [];
+  for (const line of text.split('\n')) {
+    if (!looksLikeSelfRetraction(line)) {
+      lines.push(line);
+      continue;
+    }
+    const kept = line
+      .split(/(?<=[.!?。！？])\s*/)
+      .filter((sentence) => sentence.trim() && !looksLikeSelfRetraction(sentence));
+    if (kept.length) lines.push(kept.join(' '));
+  }
+  return lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
 }

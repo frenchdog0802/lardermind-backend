@@ -67,9 +67,11 @@ describe('buildCookingAssistantSystemPrompt', () => {
 
   it('forbids meta-commentary and self-audit about tools / earlier replies', () => {
     const p = prompt();
-    expect(p).toMatch(/<internal_notes>.*internal bookkeeping/);
+    expect(p).toMatch(/<internal_notes>.*system bookkeeping/);
+    expect(p).toMatch(/never doubt or disown them/);
+    expect(p).toMatch(/Never state what earlier replies did or did not check/);
     expect(p).toMatch(/NEVER write meta-commentary about your tools or earlier replies/);
-    expect(p).toMatch(/Only retract a fact if the user explicitly challenges it AND a fresh read/);
+    expect(p).toMatch(/Correct a fact only if a fresh read contradicts it/);
     // removed self-audit invitations
     expect(p).not.toMatch(/never claim you made something up or never called tools/i);
     expect(p).not.toMatch(/Say "saved" only after a success tool result/);

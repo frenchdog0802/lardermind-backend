@@ -52,12 +52,20 @@ import { isMutatingTool, toPendingTools } from './tools/hitl';
 import {
   RETRY_ANSWER_LINE,
   historyHasEvidence,
+  looksLikeDataChallenge,
   looksLikeSelfRetraction,
+  stripRetractionSentences,
   LeakedNoteStreamFilter,
   stripLeakedNotes,
   summarizeToolRuns,
   withToolsRun,
 } from './tool-runs';
+import {
+  challengeInstruction,
+  hasFreshData,
+  runForcedRead,
+  type ForcedRead,
+} from './challenge';
 import { invalidArgsToolContent, validateToolArgs } from './tools/validate-args';
 import { recheckMutatingTargets } from './tools/recheck-targets';
 import { normalizeToolCallArgs } from './tools/normalize-args';
@@ -306,24 +314,40 @@ export async function guardReplyText(
   text: string,
   complete: CompleteChatFn,
   profile: LlmProfile = 'chat',
+  challenge: { challenged?: boolean; forced?: ForcedRead | null } = {},
 ): Promise<{ text: string; replaced: boolean }> {
-  const cleaned =
-    stripLeakedNotes(text) || 'Sorry, I could not generate a reply. Please try again.';
-  if (!looksLikeSelfRetraction(cleaned) || !historyHasEvidence(messages)) {
+  const forced = challenge.forced ?? null;
+  const fallback = 'Sorry, I could not generate a reply. Please try again.';
+  const cleaned = stripLeakedNotes(text) || (forced ? forced.template : fallback);
+  if (!looksLikeSelfRetraction(cleaned) || !(challenge.challenged || historyHasEvidence(messages))) {
     return { text: cleaned, replaced: false };
   }
+  let retried = '';
   try {
     const retry = await complete({
       env,
       profile,
-      messages: [...messages, { role: 'system', content: RETRY_ANSWER_LINE }],
+      messages: [
+        ...messages,
+        {
+          role: 'system',
+          content: forced ? `${RETRY_ANSWER_LINE} ${challengeInstruction(forced)}` : RETRY_ANSWER_LINE,
+        },
+      ],
     });
-    const retried = stripLeakedNotes(retry.content ?? '');
+    retried = stripLeakedNotes(retry.content ?? '');
     if (retried && !looksLikeSelfRetraction(retried)) return { text: retried, replaced: true };
   } catch {
-    // keep the original reply
+    // fall through to the deterministic cleanup
   }
-  return { text: cleaned, replaced: false };
+  // Deterministic cleanup: drop the retracting sentences, keep what is left of the fresh data.
+  for (const candidate of [retried, cleaned]) {
+    const remainder = stripRetractionSentences(candidate);
+    if (remainder.length >= 20 && (!forced || hasFreshData(remainder, forced))) {
+      return { text: remainder, replaced: true };
+    }
+  }
+  return { text: forced ? forced.template : stripRetractionSentences(cleaned) || fallback, replaced: true };
 }
 
 async function finalizeText(
@@ -401,6 +425,19 @@ async function runToolLoop(
   const guardState = { replaced: false };
   options = { ...options, guardState };
   const hooks = options.stream;
+  if (hooks?.onTextDelta && looksLikeDataChallenge(originalUserMessage)) {
+    // "Did you really check?": never preview live text (it could be a retraction). Buffer the
+    // turn and send only the guarded final text, chunked.
+    const { onTextDelta, ...rest } = hooks;
+    const turn = await runToolLoopInner(
+      env, db, userId, sessionId, messages, complete, execute, originalUserMessage,
+      { ...options, stream: rest },
+    );
+    const finalText =
+      turn.kind === 'complete' ? turn.response.message : turn.kind === 'interrupt' ? turn.message : '';
+    for (let i = 0; i < finalText.length; i += 24) onTextDelta(finalText.slice(i, i + 24));
+    return turn;
+  }
   if (!hooks?.onTextDelta) {
     return runToolLoopInner(
       env, db, userId, sessionId, messages, complete, execute, originalUserMessage, options,
@@ -465,6 +502,7 @@ async function runToolLoopInner(
   // Guests have no mutating tools, so a "save it" request must never force a tool call.
   const mutatingIntent =
     !options.isGuest &&
+    !looksLikeDataChallenge(originalUserMessage ?? '') &&
     (looksLikeMutatingUserRequest(originalUserMessage) ||
       looksLikeConfirmingWriteOffer(
         originalUserMessage,
@@ -485,6 +523,17 @@ async function runToolLoopInner(
     }
     return execute(database, uid, name, args);
   };
+
+  // Challenge turn: re-read the data ourselves before the model answers (see challenge.ts).
+  const challenged = !!originalUserMessage && looksLikeDataChallenge(originalUserMessage);
+  let forced: ForcedRead | null = null;
+  if (challenged && !options.isGuest) {
+    forced = await runForcedRead(messages, originalUserMessage, language, (name, args) =>
+      runExecute(db, userId, name, args), (tool) => {
+        hooks?.onStatus?.({ tool, message: toolStatusMessage(tool, language) });
+      });
+    if (forced) messages.push({ role: 'system', content: challengeInstruction(forced) });
+  }
 
   for (let round = 0; round < maxRounds; round++) {
     // Streamed text is never discarded. When this round streams after earlier text
@@ -564,6 +613,7 @@ async function runToolLoopInner(
         result.content.trim() || 'Sorry, I could not generate a reply. Please try again.',
         complete,
         profile,
+        { challenged, forced },
       );
       if (guarded.replaced && options.guardState) options.guardState.replaced = true;
       const text = guarded.text;
