@@ -1,9 +1,18 @@
-import type { ChatLanguage } from '../agent/language';
+import { t, type ChatLanguage } from '../agent/language';
 import { nowUnixSeconds } from '../lib/time';
 import { TOOLS_RUN_KEY, dataSourcesNote, parseToolsRun, wrapInternalNotes } from '../agent/tool-runs';
 
 /** Stored default session title; also the auto-title sentinel. */
 export const DEFAULT_CHAT_TITLE = 'New chat';
+
+/**
+ * Title for display in the reply language. The stored sentinel ('New chat') stays stable in the
+ * DB (auto-title keys off it); only the API output is localized.
+ */
+export function localizeSessionTitle<T extends { title: string }>(session: T, language?: ChatLanguage): T {
+  if (!language || session.title !== DEFAULT_CHAT_TITLE) return session;
+  return { ...session, title: t('newChat', language) };
+}
 
 export type ChatSessionRow = {
   id: string;

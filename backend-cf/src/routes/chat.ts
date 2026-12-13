@@ -19,6 +19,7 @@ import {
   listHistoryPage,
   listSessions,
   listSessionsPage,
+  localizeSessionTitle,
   pendingInterruptForHistory,
   pendingInterruptFromSession,
   updateSessionTitle,
@@ -26,6 +27,7 @@ import {
 import { streamCookingChat } from '../agent/stream-chat';
 import { resumeAgentTurn, runAgentTurn } from '../agent/agent-loop';
 import { maybeAutoTitleSession } from '../agent/auto-title';
+import { normalizeChatLanguage, t } from '../agent/language';
 import { listToolNames } from '../agent/tools/definitions';
 
 function optionalClientLocalDate(
@@ -62,21 +64,23 @@ chatRoutes.get('/api/chat/sessions', async (c) => {
   const userId = c.get('userId');
   const page = parseCursorPage(c.req.query('limit'), c.req.query('before'));
   if (!page.ok) return c.json(fail(page.message), 400);
+  const lang = normalizeChatLanguage(c.req.query('language'));
   if (page.value) {
     const { sessions, hasMore, nextBefore } = await listSessionsPage(c.env.DB, userId, page.value);
-    return c.json(ok({ sessions, hasMore, nextBefore }));
+    return c.json(ok({ sessions: sessions.map((s) => localizeSessionTitle(s, lang)), hasMore, nextBefore }));
   }
   const sessions = await listSessions(c.env.DB, userId);
-  return c.json(ok({ sessions }));
+  return c.json(ok({ sessions: sessions.map((s) => localizeSessionTitle(s, lang)) }));
 });
 
 chatRoutes.post('/api/chat/sessions', async (c) => {
   const userId = c.get('userId');
-  const body = (await c.req.json<{ title?: string }>().catch(() => ({}))) as {
+  const body = (await c.req.json<{ title?: string; language?: string }>().catch(() => ({}))) as {
     title?: string;
+    language?: string;
   };
   const session = await createSession(c.env.DB, userId, body.title);
-  return c.json(ok(session));
+  return c.json(ok(localizeSessionTitle(session, normalizeChatLanguage(body.language))));
 });
 
 chatRoutes.patch('/api/chat/sessions/:id', async (c) => {
@@ -319,6 +323,10 @@ chatRoutes.post('/api/chat/resume', async (c) => {
     return c.json(fail('Unexpected resume state', ErrorCodes.INTERNAL), 500);
   }
 
+  const resumeTitle = t(
+    body.decision === 'approve' ? 'approvedUpdates' : 'rejectedUpdates',
+    normalizeChatLanguage(body.language) ?? 'en',
+  );
   let autoTitle: string | undefined;
   try {
     const titled = await maybeAutoTitleSession({
@@ -326,10 +334,8 @@ chatRoutes.post('/api/chat/resume', async (c) => {
       db: c.env.DB,
       userId,
       sessionId: body.sessionId,
-      userMessage:
-        body.decision === 'approve'
-          ? 'Approved kitchen updates'
-          : 'Rejected kitchen updates',
+      userMessage: resumeTitle,
+      fixedTitle: resumeTitle,
     });
     if (titled) autoTitle = titled.title;
   } catch {

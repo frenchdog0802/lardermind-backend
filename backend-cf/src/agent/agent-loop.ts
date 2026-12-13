@@ -60,6 +60,7 @@ import {
   cleanModelText,
   cleanModelSegments,
   LeadingMetaStreamFilter,
+  NarrationStreamFilter,
   summarizeToolRuns,
   withToolsRun,
 } from './tool-runs';
@@ -547,6 +548,8 @@ async function runToolLoopInner(
     let needSeparator = streamedAny;
     const noteFilter = new LeakedNoteStreamFilter();
     const metaFilter = new LeadingMetaStreamFilter();
+    // Lookup announcements anywhere in the text (e.g. right before a tool call).
+    const narrationFilter = new NarrationStreamFilter();
     const fieldFilter = new FieldNameStreamFilter(language);
     // Status messages already sent early (tool_use block start), so they are not repeated.
     const earlyStatus = new Set<string>();
@@ -570,7 +573,7 @@ async function runToolLoopInner(
         ? {
             onTextDelta: (raw: string) => {
               // Hold back anything that may be the start of an internal bookkeeping note.
-              const text = fieldFilter.push(metaFilter.push(noteFilter.push(raw)));
+              const text = fieldFilter.push(narrationFilter.push(metaFilter.push(noteFilter.push(raw))));
               if (!text) return;
               if (needSeparator) {
                 needSeparator = false;
@@ -584,6 +587,7 @@ async function runToolLoopInner(
             onTextReset: () => {
               noteFilter.reset();
               metaFilter.reset();
+              narrationFilter.reset();
               fieldFilter.reset();
               needSeparator = streamedAny;
             },
@@ -593,7 +597,9 @@ async function runToolLoopInner(
     toolChoice = 'auto';
     {
       // End of the round: release any held-back opening that turned out not to be meta.
-      const rest = hooks?.onTextDelta ? fieldFilter.push(metaFilter.flush()) + fieldFilter.flush() : '';
+      const rest = hooks?.onTextDelta
+        ? fieldFilter.push(narrationFilter.push(metaFilter.flush()) + narrationFilter.flush()) + fieldFilter.flush()
+        : '';
       if (rest) {
         if (needSeparator) {
           needSeparator = false;
@@ -1097,27 +1103,24 @@ export async function runAgentTurn(
   }
 }
 
-const EXPIRED_MESSAGE =
-  'That approval expired, so I did not make the changes.';
-const INTERRUPTED_MESSAGE =
-  'That approval was interrupted before it finished. I did not run it again. Check your kitchen and ask again if something is missing.';
 
 function fallbackFromResults(
   decision: HitlCheckpoint['decision'],
   interruptId: string,
   toolResults: HitlToolResult[],
+  language: ChatLanguage = 'en',
 ): ChatResponsePayload {
   if (decision === 'expire') {
     return {
       type: 'text',
-      message: EXPIRED_MESSAGE,
+      message: t('approvalExpired', language),
       data: { expired: true, interruptId },
     };
   }
   if (decision === 'reject') {
     return {
       type: 'text',
-      message: 'I did not make those changes.',
+      message: t('changesRejected', language),
       data: { interruptId },
     };
   }
@@ -1207,7 +1210,7 @@ async function dismissExpiredPending(
   const claimed = await claimPendingInterrupt(env.DB, userId, sessionId, token);
   if (!claimed) return false;
   const interruptId = interruptIdOf(pending);
-  const response = fallbackFromResults('expire', interruptId, []);
+  const response = fallbackFromResults('expire', interruptId, [], pendingLanguage(pending));
   await persistResumeOutcome(env.DB, { userId, sessionId }, token, {
     interruptId,
     phase: 'complete',
@@ -1291,6 +1294,7 @@ export async function resumeAgentTurn(
         checkpoint.decision,
         checkpoint.interruptId,
         checkpoint.toolResults ?? [],
+        normalizeChatLanguage(input.language) ?? 'en',
       );
       const done: HitlCheckpoint = {
         ...checkpoint,
@@ -1361,7 +1365,7 @@ export async function resumeAgentTurn(
         const interruptId = interruptIdOf(pending);
         const response = {
           type: 'text',
-          message: INTERRUPTED_MESSAGE,
+          message: t('approvalInterrupted', normalizeChatLanguage(input.language) ?? 'en'),
           data: { interruptId },
         };
         await persistResumeOutcome(db, input, token, {
@@ -1448,7 +1452,7 @@ export async function resumeAgentTurn(
   }
 
   if (decision === 'expire') {
-    const response = fallbackFromResults('expire', interruptId, []);
+    const response = fallbackFromResults('expire', interruptId, [], pendingLanguage(pending, input.language));
     await persistResumeOutcome(db, input, claimToken, {
       interruptId,
       phase: 'complete',
@@ -1565,7 +1569,7 @@ export async function resumeAgentTurn(
         response.data = card.data;
       }
     } catch {
-      response = fallbackFromResults(decision, interruptId, toolResults);
+      response = fallbackFromResults(decision, interruptId, toolResults, pendingLanguage(pending, input.language));
     }
 
     await insertHitlOutcomeMessage(db, {

@@ -17,6 +17,7 @@ import {
   updateRecipe,
   type RecipeIngredientInput,
   type RecipeRow,
+  servesFromLines,
 } from '../../db/recipe';
 import {
   computePantrySoftReserve,
@@ -77,7 +78,7 @@ import {
 } from './cards';
 import { normalizeName } from './names';
 import { PLAN_MEALS_MAX_ENTRIES } from './definitions';
-import { foldPlanSlots } from './normalize-args';
+import { foldPlanSlots, mainDishOfFoldedName } from './normalize-args';
 import {
   classifyCookStatus,
   conditionalSeasonings,
@@ -274,6 +275,39 @@ export function skippedSummary(
     .join(' ');
 }
 
+
+type ShoppingSnapshot = { total: number; unchecked: number; checked: number };
+
+/** Real row counts of the user's shopping list (checked + unchecked). */
+async function shoppingSnapshot(db: D1Database, userId: string): Promise<ShoppingSnapshot> {
+  const rows = await listShoppingListItems(db, userId);
+  const checked = rows.filter((r) => r.checked !== 0).length;
+  return { total: rows.length, unchecked: rows.length - checked, checked };
+}
+
+const SHOPPING_COUNT_NOTE =
+  'State counts only from addedCount / newRows / mergedCount / totalCount in this result. addedCount = lines touched = newRows (new lines) + mergedCount (quantities merged into lines already on the list). totalCount = real number of lines on the list after this call (= previousCount + newRows); uncheckedCount + checkedCount = totalCount. Never compute your own totals.';
+
+/** Count fields derived from the DB before/after a shopping write (never from the model). */
+async function shoppingCountFields(
+  db: D1Database,
+  userId: string,
+  before: ShoppingSnapshot,
+  touched: number,
+  mergedIntoExisting: number,
+) {
+  const after = await shoppingSnapshot(db, userId);
+  return {
+    addedCount: touched,
+    newRows: touched - mergedIntoExisting,
+    mergedCount: mergedIntoExisting,
+    previousCount: before.total,
+    totalCount: after.total,
+    uncheckedCount: after.unchecked,
+    checkedCount: after.checked,
+  };
+}
+
 /**
  * Shortage-only shopping fill for a date range: the same week calculation the
  * calendar shows (needed minus on-hand, unit- and name-aware), minus what is
@@ -301,6 +335,7 @@ async function executeAddMealPlanShortages(
     (r) => r.checked === 0,
   );
 
+  const before = await shoppingSnapshot(db, userId);
   const created = [];
   const skipped: Array<{ name: string; reason: string; meal_name?: string }> = [];
   let mergedCount = 0;
@@ -340,20 +375,20 @@ async function executeAddMealPlanShortages(
     skipped.push({ name: m.meal_name, reason: m.reason, meal_name: m.meal_name });
   }
   const cardType = TOOL_CARD_TYPES.addMealPlanShortagesToShoppingList!;
-  const totalCount = (await listShoppingListItems(db, userId)).length;
+  const counts = await shoppingCountFields(db, userId, before, created.length, mergedCount);
+  const totalCount = counts.totalCount;
   return {
     content: JSON.stringify({
       items: created,
-      mergedCount,
-      addedCount: created.length,
-      totalCount,
+      ...counts,
+      countNote: SHOPPING_COUNT_NOTE,
       skipped,
       summary: skippedSummary(created.length, skipped),
       ...(hygiene.converted.length ? { converted: hygiene.converted } : {}),
       note: 'Only missing quantities (needed minus on hand) were added.',
     }),
     cardType,
-    cardData: { items: created, itemsAdded: created.length, mergedCount, totalCount },
+    cardData: { items: created, itemsAdded: created.length, newRows: counts.newRows, mergedCount, previousCount: counts.previousCount, totalCount },
   };
 }
 
@@ -934,7 +969,8 @@ async function executePlanMeals(
   const alreadyPlanned: Array<{ serving_date: string; meal_type: string; meal_name: string }> = [];
   const normName = normalizeRecipeName;
   let servings: number | null = null;
-  const servesLine = async (): Promise<string> => {
+  // Serving size is not stored in the steps; it is reported in the result instead.
+  const resolveServings = async (): Promise<number> => {
     if (servings == null) {
       try {
         const prefs = await getOrCreatePreferences(db, userId);
@@ -943,7 +979,7 @@ async function executePlanMeals(
         servings = DEFAULT_SERVINGS;
       }
     }
-    return `Serves ${servings}.`;
+    return servings;
   };
 
   for (let i = 0; i < slice.length; i++) {
@@ -992,6 +1028,21 @@ async function executePlanMeals(
         recipesCache,
       );
       if (linked) recipeId = linked.id;
+      // Folded name ('番茄炒蛋配白飯') with no recipe of its own: link the user's existing
+      // recipe for the main dish ('番茄炒蛋'). That recipe is not modified; the calendar keeps
+      // the folded name.
+      if (!recipeId) {
+        const mainName = asString(obj.main_meal_name).trim() || mainDishOfFoldedName(mealName);
+        if (mainName && normName(mainName) !== normName(mealName)) {
+          const mainLinked = await resolvePlanRecipe(
+            db,
+            userId,
+            { recipe_id: null, meal_name: mainName },
+            recipesCache,
+          );
+          if (mainLinked) recipeId = mainLinked.id;
+        }
+      }
     }
     if (recipeId) {
       if (!createdRecipeIds.has(recipeId)) linkedIds.add(recipeId);
@@ -1004,11 +1055,12 @@ async function executePlanMeals(
           : asString(steps).trim()
             ? [asString(steps)]
             : [];
-        // Recipes have no servings column: state the serving size on the first line.
-        const hasServes = /^\s*serves\b/i.test(stepList[0] ?? '');
+        // Never store "Serves N." as a step (createRecipe also strips it); the plan's
+        // quantities are for `servings` people, reported in the result.
+        await resolveServings();
         const recipe = await createRecipe(db, userId, {
           meal_name: mealName,
-          instructions: hasServes ? stepList : [await servesLine(), ...stepList],
+          instructions: stepList,
           ingredients: ingredientInputsFromArgs(obj),
         });
         recipeId = recipe.id;
@@ -1105,6 +1157,7 @@ async function executePlanMeals(
       createdCount: created.length,
       recipesCreated: createdRecipeIds.size,
       recipesLinked: linkedIds.size,
+      ...(servings != null ? { servings } : {}),
       byDate,
       mode,
       replacedCount: replaced.length,
@@ -1138,7 +1191,13 @@ async function executePlanMeals(
               ? { error: shoppingData.error }
               : {
                   addedCount: shoppingAdded,
+                  newRows: shoppingData.newRows,
+                  mergedCount: shoppingData.mergedCount,
+                  previousCount: shoppingData.previousCount,
                   totalCount: shoppingData.totalCount,
+                  uncheckedCount: shoppingData.uncheckedCount,
+                  checkedCount: shoppingData.checkedCount,
+                  countNote: SHOPPING_COUNT_NOTE,
                   items: shoppingData.items,
                   skipped: shoppingData.skipped,
                   summary: shoppingData.summary,
@@ -1302,6 +1361,7 @@ async function executeToolRaw(
         ...i,
         quantity: roundKitchenQuantity(i.quantity, i.unit, 'up'),
       }));
+      const before = await shoppingSnapshot(db, userId);
       const created = [];
       let mergedCount = 0;
       for (const item of items) {
@@ -1314,22 +1374,23 @@ async function executeToolRaw(
         created.push(toShoppingListItemDto(row));
       }
       const cardType = TOOL_CARD_TYPES.addItemsToShoppingList!;
-      const totalCount = (await listShoppingListItems(db, userId)).length;
+      const counts = await shoppingCountFields(db, userId, before, created.length, mergedCount);
+      const totalCount = counts.totalCount;
       return {
         content: JSON.stringify({
           items: created,
-          mergedCount,
-          addedCount: created.length,
-          totalCount,
+          ...counts,
           ...(hygiene.skipped.length ? { skipped: hygiene.skipped } : {}),
           ...(hygiene.converted.length ? { converted: hygiene.converted } : {}),
-          note: `addedCount = lines added or merged by this call; totalCount = all lines now on the list. State these numbers exactly.`,
+          note: SHOPPING_COUNT_NOTE,
         }),
         cardType,
         cardData: {
           items: created,
           itemsAdded: created.length,
+          newRows: counts.newRows,
           mergedCount,
+          previousCount: counts.previousCount,
           totalCount,
         },
       };
@@ -1362,17 +1423,21 @@ async function executeToolRaw(
           }),
         };
       }
+      const rawSteps = Array.isArray(args.instructions)
+        ? (args.instructions as unknown[]).map((s) => String(s))
+        : asString(args.instructions);
+      const servings = servesFromLines(
+        Array.isArray(rawSteps) ? rawSteps : rawSteps.split('\n').map((s) => s.trim()).filter(Boolean),
+      );
       const recipe = await createRecipe(db, userId, {
         meal_name: mealName,
         folder_id: asString(args.folder_id).trim() || undefined,
-        instructions: Array.isArray(args.instructions)
-          ? (args.instructions as unknown[]).map((s) => String(s))
-          : asString(args.instructions),
+        instructions: rawSteps,
         ingredients: ingredientInputsFromArgs(args),
       });
       const cardType = TOOL_CARD_TYPES.createRecipe!;
       return {
-        content: JSON.stringify({ recipe }),
+        content: JSON.stringify({ recipe, ...(servings != null ? { servings } : {}) }),
         cardType,
         cardData: recipeCreatedCardData(recipe),
       };

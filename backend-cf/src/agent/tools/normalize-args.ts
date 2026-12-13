@@ -47,6 +47,16 @@ function joinDishNames(main: string, extrasIn: string[], kind: 'side' | 'dish'):
   return `${main} + ${extras.join(' + ')}`;
 }
 
+/**
+ * Main dish of a folded calendar name: 「番茄炒蛋配白飯」→ 番茄炒蛋, "Tomato Eggs with rice" →
+ * "Tomato Eggs", "A + B" → "A". Returns the trimmed input when it is not a folded name.
+ */
+export function mainDishOfFoldedName(name: string): string {
+  const n = name.trim();
+  const first = n.split(/\s*(?:搭配|配|、|＋|\+)\s*|\s+(?:with|and|con|avec|mit|y|et|und)\s+/i)[0]?.trim();
+  return first || n;
+}
+
 export type PlanFoldNote = { serving_date: string; meal_type: string; into: string; from: string[] };
 
 /**
@@ -98,7 +108,8 @@ export function foldPlanSlots(entries: unknown[]): { entries: unknown[]; merged:
     const before = from.length;
     foldOthers.forEach(absorb);
     if (foldOthers.length) name = joinDishNames(name, from.slice(before), 'dish');
-    main = { ...main, meal_name: name };
+    // Remember the main dish's own name so approval can link the user's existing recipe for it.
+    main = { ...main, meal_name: name, main_meal_name: main.main_meal_name ?? (main.meal_name as string).trim() };
     replace.set(mainIdx, main);
     merged.push({
       serving_date: String(main.serving_date),

@@ -288,7 +288,137 @@ const LEADING_META_PATTERNS: RegExp[] = [
 
 export function looksLikeLeadingMeta(sentence: string): boolean {
   const t = sentence.trim();
-  return t.length > 0 && LEADING_META_PATTERNS.some((re) => re.test(t));
+  return t.length > 0 && (LEADING_META_PATTERNS.some((re) => re.test(t)) || looksLikeNarration(t));
+}
+
+// ---- pre-action narration ("I'll find the recipe first.", 「我先找一下食譜。」) -----------
+
+const DATA_NOUN_EN =
+  '(?:recipes?|pantry|(?:shopping )?list|plan|menu|meals?|ingredients?|preferences|details|stock|fridge|inventory|calendar|schedule|folders?)';
+const DATA_NOUN_ZH =
+  '(?:食譜|食谱|庫存|库存|食材庫|食材库|清單|清单|購物|购物|計畫|计划|菜單|菜单|餐點|餐点|偏好|資料|资料|詳情|详情|內容|内容|日曆|日历|行程|看看)';
+
+/**
+ * Sentences that only announce a lookup before a tool call. Narrower than the leading-meta list
+ * (needs a data noun / bare object pronoun) so it is safe to apply at ANY position of a reply.
+ */
+const NARRATION_PATTERNS: RegExp[] = [
+  new RegExp(
+    `^(?:(?:ok(?:ay)?|alright|so|now|first|next|then|sure|great|right|got it)[,!.]?\\s+)*(?:i['’]ll|i will|i['’]m going to|i am going to|i['’]m gonna|let me|let['’]s|allow me to)\\s+(?:first\\s+|just\\s+|quickly\\s+|now\\s+|also\\s+|go ahead and\\s+|start by\\s+|begin by\\s+)*(?:find|look(?:ing)?|fetch|pull|open|search|grab|get|check|see|browse|dig|load|retrieve|read|review|scan|go)\\b(?:\\s+(?:up|for|through|at|into|out|over))?(?:\\s+(?:if|whether|what)\\b|\\s+(?:all\\s+)?(?:your|the|my|that|this|those|these|any|some)\\b[^.!?\\n]{0,40}?\\b${DATA_NOUN_EN}\\b|\\s+(?:that|it|this|them)(?:\\s+(?:up|out|first|real quick|for you))*\\s*[.!…]*$)`,
+    'i',
+  ),
+  new RegExp(`^(?:finding|looking up|looking for|looking through|searching(?: for| through)?|fetching|opening|pulling up|grabbing|checking|loading)\\s+(?:your|the|my)\\s+(?:\\w+\\s+){0,2}${DATA_NOUN_EN}\\b[^.!?\\n]{0,30}(?:…|\\.{2,}|\\.)?$`, 'i'),
+  // zh: 我先找一下食譜。 / 讓我翻一下 / 先打開你的食譜 / 我去查一下庫存
+  new RegExp(
+    `^(?:(?:好的|好|嗯|那麼|那么|首先|接著|接着|然後|然后|現在|现在)[，,、]?\\s*)*(?:(?:我|讓我|让我|我來|我来)(?:先|再|就|現在|现在|接著|接着|這就|这就|馬上|马上)?|(?:先|再|現在|现在|接著|接着|這就|这就|馬上|马上))(?:來|来|去|為你|为你|幫你|帮你|幫您|帮您)?(?:找一下|找找|找|翻一下|翻找|翻閱|翻阅|翻|打開|打开|開啟|开启|看一下|看看|看|查一下|查找|查詢|查询|查閱|查阅|查|搜尋|搜索|搜|拿出|拿|調出|调出|取出|讀一下|读一下)(?![到了過过出不])[^。！？\\n]{0,24}(?:${DATA_NOUN_ZH}|一下|[。！？…]|$)`,
+  ),
+  // fr / es / de / ja find-and-search verbs
+  /^(?:d['’]abord,?\s+|maintenant,?\s+|ensuite,?\s+)?(?:je vais|laisse[zs]?-moi|permets-moi)\s+(?:d['’]abord\s+)?(?:chercher|trouver|ouvrir|rechercher|fouiller|récupérer)\b/i,
+  /^(?:primero,?\s+|ahora,?\s+)?(?:voy a|déjame|dejame|permíteme)\s+(?:primero\s+)?(?:encontrar|buscar|abrir|sacar|traer)\b/i,
+  /^(?:zuerst,?\s+|jetzt,?\s+|dann,?\s+)?(?:ich suche|ich finde|ich öffne|ich hole|lass mich)\b[^.!?\n]{0,60}\b(?:suchen|finden|öffnen|holen|raus|heraus|nach)\b/i,
+  /^(?:まず(?:は)?|それでは|では|次に)?[、,]?[^。！？\n]{0,30}(?:を|の)(?:探|検索|開)(?:して)?(?:みます|します|いたします|しますね)/,
+];
+
+/** True for a sentence that only announces a lookup ("I'll find the recipe first."). */
+export function looksLikeNarration(sentence: string): boolean {
+  const t = sentence.trim();
+  return t.length > 0 && t.length <= 160 && NARRATION_PATTERNS.some((re) => re.test(t));
+}
+
+/**
+ * Drop lookup-announcing sentences from ANY position of a text (e.g. text emitted before a
+ * tool call mid-reply). Keeps the rest, including original spacing between kept sentences.
+ */
+export function stripNarrationSentences(text: string): string {
+  const chunks = sentenceChunks(text);
+  if (chunks.length === 0) return text;
+  const kept = chunks.filter((c) => !looksLikeNarration(c));
+  if (kept.length === chunks.length) return text;
+  return kept.join('').trim();
+}
+
+const NARRATION_FILLER = ['ok', 'okay', 'alright', 'so', 'now', 'first', 'next', 'then', 'sure', 'great', 'right', 'got it'];
+const NARRATION_STARTS = [
+  "i'll", 'i’ll', 'i will', "i'm going", 'i’m going', 'i am going', "i'm gonna", 'i’m gonna', 'let me', "let's", 'let’s',
+  'allow me', 'finding', 'looking', 'searching', 'fetching', 'opening', 'pulling', 'grabbing', 'checking', 'loading',
+  '好', '嗯', '那', '首先', '接', '然', '現', '现', '我', '讓', '让', '先', '再', '這', '这', '馬', '马',
+  'je vais', "d'abord", 'd’abord', 'maintenant', 'ensuite', 'laisse', 'permets', 'primero', 'ahora', 'voy a', 'déjame',
+  'dejame', 'permíteme', 'zuerst', 'jetzt', 'dann', 'ich', 'lass', 'まず', 'それでは', 'では', '次に',
+];
+
+/** True while the opening of a sentence is, or could still grow into, a lookup announcement. */
+function mayStartNarration(buf: string): boolean {
+  let h = buf.trimStart().toLowerCase();
+  if (!h) return true;
+  for (;;) {
+    const m = /^(?:ok(?:ay)?|alright|so|now|first|next|then|sure|great|right|got it)[,!.]?\s+/.exec(h);
+    if (!m) break;
+    h = h.slice(m[0].length);
+  }
+  if (!h) return true;
+  if (/^(?:ok(?:ay)?|alright|so|now|first|next|then|sure|great|right|got it)[,!.]?$/.test(h)) return true;
+  if (NARRATION_FILLER.some((f) => f.startsWith(h))) return true;
+  return NARRATION_STARTS.some((m) => m.startsWith(h) || h.startsWith(m));
+}
+
+const SENTENCE_END_RE = /[.!?]+(?=\s)|[。！？…]+|\n+/;
+
+/**
+ * Streaming counterpart of stripNarrationSentences for text AFTER the opening was released.
+ * A sentence that cannot be a lookup announcement streams through immediately (token
+ * granularity is kept); only a sentence that still might be one is held until it ends, then
+ * dropped when it only announces a lookup.
+ */
+export class NarrationStreamFilter {
+  private buf = '';
+  private passthrough = false;
+  private static readonly MAX_HOLD = 200;
+
+  reset(): void {
+    this.buf = '';
+    this.passthrough = false;
+  }
+
+  push(text: string): string {
+    let out = '';
+    let rest = text;
+    while (rest) {
+      if (this.passthrough) {
+        const m = SENTENCE_END_RE.exec(rest);
+        if (!m) return out + rest;
+        const end = m.index + m[0].length;
+        out += rest.slice(0, end);
+        rest = rest.slice(end);
+        this.passthrough = false;
+        continue;
+      }
+      this.buf += rest;
+      rest = '';
+      if (!mayStartNarration(this.buf) || this.buf.length > NarrationStreamFilter.MAX_HOLD) {
+        rest = this.buf;
+        this.buf = '';
+        this.passthrough = true;
+        continue;
+      }
+      const m = SENTENCE_END_RE.exec(this.buf);
+      if (m) {
+        const end = m.index + m[0].length;
+        const sentence = this.buf.slice(0, end);
+        rest = this.buf.slice(end);
+        this.buf = '';
+        if (!looksLikeNarration(sentence)) out += sentence;
+        // the next sentence starts fresh (passthrough stays false)
+      }
+    }
+    return out;
+  }
+
+  flush(): string {
+    const held = this.buf;
+    this.buf = '';
+    this.passthrough = false;
+    return looksLikeNarration(held) ? '' : held;
+  }
 }
 
 const SENTENCE_RE =
@@ -334,7 +464,7 @@ export function cleanModelSegments(text: string, language: ChatLanguage = 'en'):
 
 /** Full cleanup of model-written reply text: leaked notes, then leading meta/narration. */
 export function cleanModelText(text: string, language: ChatLanguage = 'en'): string {
-  return scrubFieldNames(stripLeadingMeta(stripLeakedNotes(text)), language);
+  return scrubFieldNames(stripNarrationSentences(stripLeadingMeta(stripLeakedNotes(text))), language);
 }
 
 const META_STARTS = [
@@ -353,6 +483,8 @@ const META_STARTS = [
   'laisse', 'permets', 'permettez', 'zuerst', 'zunächst', 'als erstes', 'jetzt', 'nun', 'dann', 'vorher',
   'ich werde', 'ich schaue', 'ich lese', 'ich prüfe', 'ich sehe', 'ich rufe', 'ich hole', 'ich lade', 'lass mich',
   'lassen sie', 'まず', 'それでは', 'では', '次に', '今から', '少々',
+  'finding', 'searching', 'opening', 'pulling', 'grabbing', "i'm gonna", 'i’m gonna', "let's", 'let’s', 'allow me',
+  'ich suche', 'ich finde', 'ich öffne', '我找', '我查', '我看', '我翻', '我打開', '我打开',
 ];
 
 /** True while the (lower-cased) opening is, or could still grow into, a meta-sentence start. */

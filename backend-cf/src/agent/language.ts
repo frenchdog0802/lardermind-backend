@@ -147,6 +147,13 @@ const STRINGS = {
   statusPantryUpdate: { en: 'Updating your pantry…', zh: '正在更新你的食材庫…', es: 'Actualizando tu despensa…', fr: 'Mise à jour du garde-manger…', de: 'Aktualisiere deinen Vorrat…', ja: 'パントリーを更新しています…' },
   statusRecipes: { en: 'Looking through recipes…', zh: '正在翻閱食譜…', es: 'Buscando entre las recetas…', fr: 'Je parcours les recettes…', de: 'Durchsuche die Rezepte…', ja: 'レシピを探しています…' },
   statusDefault: { en: 'Working on it…', zh: '處理中…', es: 'Trabajando en ello…', fr: "J'y travaille…", de: 'Ich arbeite daran…', ja: '処理しています…' },
+  thinking: { en: 'Thinking about your meal…', zh: '正在思考你的餐點…', es: 'Pensando en tu comida…', fr: 'Je réfléchis à ton repas…', de: 'Denke über dein Essen nach…', ja: '食事について考えています…' },
+  newChat: { en: 'New chat', zh: '新對話', es: 'Nuevo chat', fr: 'Nouvelle discussion', de: 'Neuer Chat', ja: '新しいチャット' },
+  approvedUpdates: { en: 'Approved kitchen updates', zh: '已核准的廚房更新', es: 'Actualizaciones de cocina aprobadas', fr: 'Mises à jour de cuisine approuvées', de: 'Genehmigte Küchenänderungen', ja: '承認したキッチンの更新' },
+  rejectedUpdates: { en: 'Rejected kitchen updates', zh: '已拒絕的廚房更新', es: 'Actualizaciones de cocina rechazadas', fr: 'Mises à jour de cuisine refusées', de: 'Abgelehnte Küchenänderungen', ja: '却下したキッチンの更新' },
+  approvalExpired: { en: 'That approval expired, so I did not make the changes.', zh: '這個確認已過期，所以我沒有執行變更。', es: 'Esa aprobación caducó, así que no hice los cambios.', fr: "Cette approbation a expiré, je n'ai donc effectué aucune modification.", de: 'Diese Freigabe ist abgelaufen, deshalb habe ich nichts geändert.', ja: 'その承認は期限切れになったため、変更は行っていません。' },
+  approvalInterrupted: { en: 'That approval was interrupted before it finished. I did not run it again. Check your kitchen and ask again if something is missing.', zh: '這個確認在完成前被中斷了，我沒有再次執行。請檢查你的廚房資料，若有缺漏請再告訴我。', es: 'Esa aprobación se interrumpió antes de terminar. No la volví a ejecutar. Revisa tu cocina y vuelve a pedirlo si falta algo.', fr: "Cette approbation a été interrompue avant la fin. Je ne l'ai pas relancée. Vérifie ta cuisine et redemande si quelque chose manque.", de: 'Diese Freigabe wurde vor dem Abschluss unterbrochen. Ich habe sie nicht erneut ausgeführt. Prüfe deine Küche und frage erneut, falls etwas fehlt.', ja: 'その承認は完了前に中断されました。再実行はしていません。キッチンを確認し、足りないものがあればもう一度依頼してください。' },
+  changesRejected: { en: 'I did not make those changes.', zh: '我沒有執行這些變更。', es: 'No hice esos cambios.', fr: "Je n'ai pas effectué ces modifications.", de: 'Ich habe diese Änderungen nicht vorgenommen.', ja: 'それらの変更は行っていません。' },
   meal: { en: 'meal', zh: '餐點', es: 'comida', fr: 'repas', de: 'Mahlzeit', ja: '食事' },
 } as const;
 

@@ -97,7 +97,7 @@ describe('planMeals auto-saves recipes', () => {
     const tomato = recipes.find((r) => r.meal_name === 'Tomato Egg')!;
     const dto = (await getRecipeDto(db, U, tomato.id))!;
     expect(dto.ingredients.map((i) => i.name)).toEqual(['tomato', 'egg']);
-    expect(dto.instructions).toEqual(['Serves 2.', 'Beat eggs', 'Fry']);
+    expect(dto.instructions).toEqual(['Beat eggs', 'Fry']);
     expect(dto.folder_id).not.toBe('');
 
     const plans = await listMealPlans(db, U);

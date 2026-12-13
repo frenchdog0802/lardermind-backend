@@ -6,6 +6,7 @@ import {
 } from '../lib/safe-error';
 import { formatSseEvent, sseResponse } from '../lib/sse';
 import { runAgentTurn } from './agent-loop';
+import { resolveChatLanguage, t } from './language';
 import { maybeAutoTitleSession } from './auto-title';
 
 type StreamChatInput = {
@@ -58,6 +59,8 @@ export function streamCookingChat(env: Env, input: StreamChatInput): Response {
   // Text streamed so far, to know whether the final reply was already shown.
   let streamedText = '';
 
+  const statusLanguage = resolveChatLanguage(input.language, [input.message]);
+
   const run = (async () => {
     try {
       // Tell the client which session this turn belongs to so follow-up messages
@@ -68,7 +71,7 @@ export function streamCookingChat(env: Env, input: StreamChatInput): Response {
       );
       await writeEvent(
         'status',
-        JSON.stringify({ message: 'Thinking about your meal…' }),
+        JSON.stringify({ message: t('thinking', statusLanguage) }),
       );
 
       const turn = await runAgentTurn(env, {

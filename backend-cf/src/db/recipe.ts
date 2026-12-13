@@ -69,16 +69,31 @@ function quantityFromRow(raw: string | null): number {
   return Number.isFinite(n) ? n : 0;
 }
 
+/** A serving-size line that older saves put in front of the steps ("Serves 2."). */
+const SERVES_LINE_RE = /^Serves\s+(\d+)\.?$/i;
+
+/** Servings from a leading "Serves N." line, else null. */
+export function servesFromLines(lines: readonly string[]): number | null {
+  const m = SERVES_LINE_RE.exec((lines[0] ?? '').trim());
+  return m ? Number(m[1]) : null;
+}
+
+/** Drop a leading "Serves N." line: it is not a cooking step. */
+export function stripServesLine(lines: string[]): string[] {
+  return SERVES_LINE_RE.test((lines[0] ?? '').trim()) ? lines.slice(1) : lines;
+}
+
 export function instructionsToText(instructions: string | string[]): string {
-  if (Array.isArray(instructions)) {
-    return instructions.map((s) => s.trim()).filter(Boolean).join('\n');
-  }
-  return instructions ?? '';
+  const lines = Array.isArray(instructions)
+    ? instructions
+    : (instructions ?? '').split('\n');
+  const kept = stripServesLine(lines.map((s) => s.trim()).filter(Boolean));
+  return kept.join('\n');
 }
 
 export function instructionsFromText(raw: string): string[] {
   if (!raw.trim()) return [];
-  return raw.split('\n').map((s) => s.trim()).filter(Boolean);
+  return stripServesLine(raw.split('\n').map((s) => s.trim()).filter(Boolean));
 }
 
 function toIngredientDto(row: RecipeIngredientRow): RecipeIngredientDto {

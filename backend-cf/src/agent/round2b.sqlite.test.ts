@@ -216,14 +216,15 @@ describe('planMeals: servings, rounding and merged shopping step', () => {
     ...extra,
   });
 
-  it('states "Serves 2." by default, rounds recipe amounts, adds shortages in the same result', async () => {
+  it('reports servings (2 by default) without a "Serves" step, rounds recipe amounts, adds shortages in the same result', async () => {
     const { db } = await setup();
     const res = await executeTool(db, U, 'planMeals', meals());
     const body = JSON.parse(res.content);
     expect(body.createdCount).toBe(1);
     const [r] = await listRecipes(db, U);
     const dto = (await getRecipeDto(db, U, r!.id))!;
-    expect(dto.instructions).toEqual(['Serves 2.', 'Marinate', 'Roast']);
+    expect(dto.instructions).toEqual(['Marinate', 'Roast']);
+    expect(body.servings).toBe(2);
     const q = Object.fromEntries(dto.ingredients.map((i) => [i.name, `${i.quantity} ${i.unit}`]));
     expect(q['soy sauce']).toBe('55 ml');
     expect(q['black pepper']).toBe('3 g');
@@ -240,9 +241,10 @@ describe('planMeals: servings, rounding and merged shopping step', () => {
   it('uses the household size from preferences', async () => {
     const { db } = await setup();
     await upsertPreferences(db, U, { householdNotes: 'family of 4' });
-    await executeTool(db, U, 'planMeals', meals({ addShortagesToShoppingList: false }));
+    const res = await executeTool(db, U, 'planMeals', meals({ addShortagesToShoppingList: false }));
+    expect(JSON.parse(res.content).servings).toBe(4);
     const [r] = await listRecipes(db, U);
-    expect((await getRecipeDto(db, U, r!.id))!.instructions[0]).toBe('Serves 4.');
+    expect((await getRecipeDto(db, U, r!.id))!.instructions).toEqual(['Marinate', 'Roast']);
   });
 
   it('addShortagesToShoppingList:false keeps the plain plan card', async () => {

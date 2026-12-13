@@ -1,7 +1,7 @@
 import type { ParsedToolCall } from '../../lib/llm-chat';
 import { DEFAULT_CHAT_LANGUAGE, t, type ChatLanguage } from '../language';
 import { roundDisplayQuantity } from '../../db/units';
-import { getRecipeDto, type RecipeDto } from '../../db/recipe';
+import { getRecipeDto, stripServesLine, type RecipeDto } from '../../db/recipe';
 import { plannedRowsInSlots } from '../../db/meal-plan';
 
 export const MUTATING_TOOLS = new Set([
@@ -229,7 +229,10 @@ export function updateRecipeSummary(
     const after = servesOf(lines);
     if (before !== null && after !== null && before !== after) {
       changes.push(`${t('serves', language)} ${before} → ${after}`);
-    } else if (lines.join('\n').trim() !== existing.instructions.join('\n').trim()) {
+    } else if (
+      stripServesLine(lines.map((l) => l.trim()).filter(Boolean)).join('\n') !==
+      existing.instructions.join('\n').trim()
+    ) {
       changes.push(t('steps', language));
     }
   }
