@@ -271,7 +271,13 @@ export async function mergeAddShoppingListItem(
   db: D1Database,
   userId: string,
   input: ShoppingListItemInput,
-): Promise<{ item: ShoppingListItemRow; merged: boolean; alreadyOnList?: boolean }> {
+): Promise<{
+  item: ShoppingListItemRow;
+  merged: boolean;
+  alreadyOnList?: boolean;
+  /** Vague placeholder row(s) ('garlic 少許') that this numeric add replaced. */
+  replacedVague?: Array<{ name: string; note: string }>;
+}> {
   // A vague amount ("醬油（少許）", "salt (to taste)", amount_note, quantity 0 with no unit) never
   // gets a number. If the ingredient is already on the list (any numeric or vague row) that
   // row is left UNCHANGED and reported as already on the list; otherwise a number-less row
@@ -348,7 +354,9 @@ export async function mergeAddShoppingListItem(
         unit,
         amount_note: null,
       });
-      if (upgraded) return { item: upgraded, merged: true };
+      if (upgraded) {
+        return { item: upgraded, merged: true, replacedVague: replacedVagueInfo(vagueRows) };
+      }
     }
     const item = await createShoppingListItem(db, userId, { ...input, unit });
     return { item, merged: false };
@@ -362,7 +370,18 @@ export async function mergeAddShoppingListItem(
   if (!updated) {
     throw new Error('Failed to merge shopping list item');
   }
-  return { item: updated, merged: true };
+  return {
+    item: updated,
+    merged: true,
+    ...(vagueRows.length ? { replacedVague: replacedVagueInfo(vagueRows) } : {}),
+  };
+}
+
+function replacedVagueInfo(rows: ShoppingListItemRow[]): Array<{ name: string; note: string }> {
+  return rows.map((r) => ({
+    name: splitVagueName(r.name)?.base || r.name,
+    note: rowVagueNote(r) ?? '',
+  }));
 }
 
 /**

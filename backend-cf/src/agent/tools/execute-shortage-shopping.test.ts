@@ -245,8 +245,8 @@ describe('addMealPlanShortagesToShoppingList', () => {
     state.plans = [plan('m1', '2026-11-17', null, 'pancakes')];
     const week = await computeWeekAvailability(db, 'u1', RANGE.from, RANGE.to);
     expect(week.meals[0]).toMatchObject({ status: 'short' });
-    expect(week.weekShortages).toEqual([
-      { name: 'flour', needed: 200, available: 0, unit: 'g' },
+    expect(week.weekShortages).toMatchObject([
+      { name: 'flour', needed: 200, available: 0, unit: 'g', onShoppingList: false },
     ]);
   });
 

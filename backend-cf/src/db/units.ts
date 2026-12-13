@@ -571,7 +571,7 @@ export function normalizeToolQuantity(
 // ---------------------------------------------------------------------------
 
 const VAGUE_RE =
-  /^(?:少許|少许|適量|适量|適當|适当|適度|适度|一點點?|一点点?|些許|些许|少少|依喜好|隨意|随意|a\s+(?:pinch|dash|splash|bit|little|touch|handful|sprinkle|drizzle)(?:\s+of)?|(?:a\s+)?(?:pinch|dash|splash|handful)(?:\s+of)?|to\s+taste|as\s+needed|as\s+desired|some|a\s+little|a\s+bit|a\s+touch|little|bit|taste)$/i;
+  /^(?:少許|少许|適量|适量|適當|适当|適度|适度|一點點?|一点点?|些許|些许|少少|少量|一小撮|一撮|依個人喜好|依个人喜好|依個人口味|依个人口味|依喜好|依口味|隨意|随意|a\s+(?:pinch|dash|splash|bit|little|touch|handful|sprinkle|drizzle)(?:\s+of)?|(?:a\s+)?(?:pinch|dash|splash|handful)(?:\s+of)?|to\s+taste|as\s+needed|as\s+desired|some|a\s+little|a\s+bit|a\s+touch|little|bit|taste)$/i;
 
 /** The vague-amount phrase ("少許", "to taste", "a pinch"…) when `text` is one, else null. */
 export function vagueAmountNote(text: unknown): string | null {
@@ -582,16 +582,34 @@ export function vagueAmountNote(text: unknown): string | null {
 
 const TRAILING_PAREN = /\s*[（(]([^()（）]*)[)）]\s*$/;
 
-/** "黑胡椒（少許）" -> { base: "黑胡椒", note: "少許" }; null when the name has no vague suffix. */
+/**
+ * "黑胡椒（少許）（少許）" -> { base: "黑胡椒", note: "少許" }. Strips ALL trailing vague-note
+ * suffixes (repeated, full/half-width); non-vague parentheticals ("Tofu (firm)") are kept.
+ * Idempotent; null when the name has no vague suffix.
+ */
 export function splitVagueName(name: string): { base: string; note: string } | null {
-  const m = TRAILING_PAREN.exec(name);
-  if (!m) return null;
-  const note = vagueAmountNote(m[1]);
-  return note ? { base: name.slice(0, m.index).trim(), note } : null;
+  let base = name;
+  let note: string | null = null;
+  for (let i = 0; i < 20; i++) {
+    const m = TRAILING_PAREN.exec(base);
+    if (!m) break;
+    const n = vagueAmountNote(m[1]);
+    if (!n) break;
+    note = n; // the first (innermost) note wins
+    base = base.slice(0, m.index).trim();
+  }
+  return note ? { base, note } : null;
+}
+
+/** Clean name + optional vague note, safe to call on any (already suffixed) name. */
+export function cleanVagueName(name: string): { name: string; note?: string } {
+  const v = splitVagueName(name);
+  return v ? { name: v.base || name, note: v.note } : { name };
 }
 
 /** "黑胡椒（少許）" / "black pepper (to taste)". */
 export function nameWithAmountNote(name: string, note: string): string {
+  name = splitVagueName(name)?.base || name; // never stack suffixes
   const cjk = CJK_CHAR.test(name) || CJK_CHAR.test(note);
   return cjk ? `${name}（${note}）` : `${name} (${note})`;
 }

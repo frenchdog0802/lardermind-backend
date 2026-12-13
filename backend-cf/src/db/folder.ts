@@ -47,8 +47,8 @@ export async function listFolders(
   const sql = query?.trim()
     ? `SELECT * FROM folders
        WHERE user_id = ? AND INSTR(LOWER(name), LOWER(?)) > 0
-       ORDER BY created_at ASC`
-    : `SELECT * FROM folders WHERE user_id = ? ORDER BY created_at ASC`;
+       ORDER BY created_at ASC, id ASC`
+    : `SELECT * FROM folders WHERE user_id = ? ORDER BY created_at ASC, id ASC`;
   const stmt = db.prepare(sql);
   const result = query?.trim()
     ? await stmt.bind(userId, query.trim()).all<FolderRow>()
@@ -123,7 +123,23 @@ export async function ensureDefaultFolders(
         .bind(f.id, f.user_id, f.name, f.icon, f.created_at, f.updated_at),
     ),
   );
-  return [...existing, ...created];
+  const merged = [...existing, ...created];
+  // Lost a creation race (parallel first loads)? One re-read; the oldest same-named folder
+  // (created_at, id) survives and our losing duplicates are deleted.
+  const all = await listFolders(db, userId);
+  const seen = new Set<string>();
+  const losers = new Set<string>();
+  const createdIds = new Set(created.map((f) => f.id));
+  for (const f of all) {
+    const k = f.name.trim().toLowerCase();
+    if (seen.has(k) && createdIds.has(f.id)) losers.add(f.id);
+    seen.add(k);
+  }
+  if (losers.size === 0) return merged;
+  await db.batch(
+    [...losers].map((id) => db.prepare(`DELETE FROM folders WHERE id = ? AND user_id = ?`).bind(id, userId)),
+  );
+  return merged.filter((f) => !losers.has(f.id));
 }
 
 export const UNCATEGORIZED_FOLDER_NAME = 'Uncategorized';
@@ -135,12 +151,35 @@ export async function ensureUncategorizedFolder(
 ): Promise<string> {
   const row = await db
     .prepare(
-      `SELECT id FROM folders WHERE user_id = ? AND LOWER(TRIM(name)) = ? ORDER BY created_at ASC LIMIT 1`,
+      `SELECT id FROM folders WHERE user_id = ? AND LOWER(TRIM(name)) = ? ORDER BY created_at ASC, id ASC LIMIT 1`,
     )
     .bind(userId, UNCATEGORIZED_FOLDER_NAME.toLowerCase())
     .first<{ id: string }>();
   if (row?.id) return row.id;
-  return (await createFolder(db, userId, { name: UNCATEGORIZED_FOLDER_NAME })).id;
+  const created = await createFolder(db, userId, { name: UNCATEGORIZED_FOLDER_NAME });
+  return (await dropIfDuplicateFolder(db, userId, created)) ?? created.id;
+}
+
+/**
+ * Parallel first loads (GET /api/folder + GET /api/recipe) can each create the same default
+ * folder (no unique index). After inserting, keep the oldest same-named folder (created_at,
+ * id) and delete ours when it lost; returns the surviving id when ours was removed.
+ */
+async function dropIfDuplicateFolder(
+  db: D1Database,
+  userId: string,
+  mine: FolderRow,
+): Promise<string | null> {
+  const oldest = await db
+    .prepare(
+      `SELECT id FROM folders WHERE user_id = ? AND LOWER(TRIM(name)) = ?
+       ORDER BY created_at ASC, id ASC LIMIT 1`,
+    )
+    .bind(userId, mine.name.trim().toLowerCase())
+    .first<{ id: string }>();
+  if (!oldest?.id || oldest.id === mine.id) return null;
+  await db.prepare(`DELETE FROM folders WHERE id = ? AND user_id = ?`).bind(mine.id, userId).run();
+  return oldest.id;
 }
 
 export async function updateFolder(

@@ -346,6 +346,7 @@ async function executeAddMealPlanShortages(
   const created = [];
   const skipped: Array<{ name: string; reason: string; meal_name?: string }> = [];
   let mergedCount = 0;
+  const vagueReplaced: Array<{ name: string; note: string; quantity: number; unit: string }> = [];
   for (const item of wanted) {
     const key = canonicalIngredientKey(item.name, item.canonical_en);
     let already = 0;
@@ -364,10 +365,13 @@ async function executeAddMealPlanShortages(
       continue;
     }
     const toAdd = roundKitchenQuantity(remaining, item.unit, 'up');
-    const { item: row, merged, alreadyOnList: onList } = await mergeAddShoppingListItem(db, userId, {
+    const { item: row, merged, alreadyOnList: onList, replacedVague } = await mergeAddShoppingListItem(db, userId, {
       ...item,
       quantity: toAdd,
     });
+    for (const v of replacedVague ?? []) {
+      vagueReplaced.push({ name: v.name, note: v.note, quantity: Number(row.quantity ?? 0) || 0, unit: row.unit ?? '' });
+    }
     if (onList) {
       skipped.push({ name: item.name, reason: 'already_on_list' });
       continue;
@@ -396,6 +400,12 @@ async function executeAddMealPlanShortages(
       skipped,
       summary: skippedSummary(created.length, skipped),
       ...(hygiene.converted.length ? { converted: hygiene.converted } : {}),
+      ...(vagueReplaced.length
+        ? {
+            vagueReplaced,
+            vagueReplacedNote: `${vagueReplaced.length} vague list line(s) were replaced by real quantities (${vagueReplaced.map((v) => `${v.name} ${v.note} → ${v.quantity} ${v.unit}`.trim()).join('; ')}). Say so in one short line using exactly these values.`,
+          }
+        : {}),
       note: 'Only missing quantities (needed minus on hand) were added.',
     }),
     cardType,
@@ -1275,6 +1285,9 @@ async function executePlanMeals(
                   items: shoppingData.items,
                   skipped: shoppingData.skipped,
                   summary: shoppingData.summary,
+                  ...(shoppingData.vagueReplaced
+                    ? { vagueReplaced: shoppingData.vagueReplaced, vagueReplacedNote: shoppingData.vagueReplacedNote }
+                    : {}),
                   note: 'Missing ingredients for the planned range were added to the shopping list in this same step; do not call addMealPlanShortagesToShoppingList again.',
                 },
           }
@@ -1437,13 +1450,17 @@ async function executeToolRaw(
       const before = await shoppingSnapshot(db, userId);
       const created = [];
       const alreadyOnList: string[] = [];
+      const vagueReplaced: Array<{ name: string; note: string; quantity: number; unit: string }> = [];
       let mergedCount = 0;
       for (const item of items) {
-        const { item: row, merged, alreadyOnList: already } = await mergeAddShoppingListItem(
+        const { item: row, merged, alreadyOnList: already, replacedVague } = await mergeAddShoppingListItem(
           db,
           userId,
           item,
         );
+        for (const v of replacedVague ?? []) {
+          vagueReplaced.push({ name: v.name, note: v.note, quantity: Number(row.quantity ?? 0) || 0, unit: row.unit ?? '' });
+        }
         // A vague item whose ingredient is already listed leaves that row unchanged.
         if (already) {
           alreadyOnList.push(toShoppingListItemDto(row).name);
@@ -1463,6 +1480,7 @@ async function executeToolRaw(
           ...(alreadyOnList.length ? { alreadyOnList } : {}),
           ...(hygiene.skipped.length ? { skipped: hygiene.skipped } : {}),
           ...(hygiene.converted.length ? { converted: hygiene.converted } : {}),
+          ...(vagueReplaced.length ? { vagueReplaced } : {}),
           note: SHOPPING_COUNT_NOTE,
         }),
         cardType,

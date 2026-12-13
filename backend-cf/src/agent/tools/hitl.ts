@@ -266,6 +266,37 @@ export function updateRecipeSummary(
   return body ? `${head}${body}` : `${t('update', language)} ${name}`;
 }
 
+export const CREATE_RECIPE_MAX_INGREDIENTS = 6;
+export const CREATE_RECIPE_MAX_CHARS = 160;
+
+/** "Pepper Steak — beef 300 g, black pepper 少許, salt a pinch, … (+3 more)" (never prints 0). */
+export function createRecipeSummary(args: Record<string, unknown>, language: ChatLanguage): string {
+  const title = String(args.meal_name ?? t('recipe', language));
+  const raw = Array.isArray(args.ingredients) ? args.ingredients : [];
+  const labels = raw
+    .map((ing) => {
+      if (!ing || typeof ing !== 'object') return '';
+      const obj = ing as Record<string, unknown>;
+      const name = typeof obj.name === 'string' ? obj.name.trim() : '';
+      if (!name) return '';
+      const vague = vagueIngredient(obj);
+      if (vague) return `${splitVagueName(vague.name)?.base || name} ${vague.note}`;
+      const hasQty = typeof obj.quantity === 'number' && obj.quantity > 0;
+      return hasQty ? `${name} ${qtyLabel(obj.quantity, obj.unit)}` : name;
+    })
+    .filter(Boolean);
+  if (labels.length === 0) return title;
+  const shown: string[] = [];
+  let len = title.length + 3;
+  for (const l of labels.slice(0, CREATE_RECIPE_MAX_INGREDIENTS)) {
+    if (shown.length > 0 && len + l.length + 2 > CREATE_RECIPE_MAX_CHARS) break;
+    shown.push(l);
+    len += l.length + 2;
+  }
+  const rest = labels.length - shown.length;
+  return `${title} — ${shown.join(', ')}${rest > 0 ? `, … (+${rest} ${t('more', language)})` : ''}`;
+}
+
 export function argsSummary(
   name: string,
   args: Record<string, unknown>,
@@ -295,7 +326,7 @@ export function argsSummary(
         : `${t('remove', language)} ${items.length} ${t('items', language)}`;
     }
     case 'createRecipe':
-      return String(args.meal_name ?? t('recipe', language));
+      return createRecipeSummary(args, language);
     case 'updateRecipe':
       return updateRecipeSummary(recipe, args, language);
     case 'addRecipeToMenu':

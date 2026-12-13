@@ -8,8 +8,12 @@ import {
   type RecipeIngredientRow,
   type RecipeRow,
 } from './recipe';
+import { listShoppingListItems, rowVagueNote } from './shopping-list';
 import {
+  canonicalIngredientKey,
   canonicalUnit,
+  cleanVagueName,
+  convertQtyAcrossKinds,
   convertQtyBetweenItems,
   ingredientNameKey,
   isTapWater,
@@ -58,6 +62,14 @@ export type MealConfirmShortage = {
   unit: string;
   /** Present when pantry matched by name/id but units differ — no silent convert. */
   reason?: 'unit_mismatch';
+  /** Vague amount ("少許", "to taste"): `name` is clean, needed is 0, unit ''. */
+  amount_note?: string;
+  /** Server-computed against the user's UNCHECKED shopping rows (set by computeWeekAvailability). */
+  onShoppingList?: boolean;
+  shoppingListQuantity?: number;
+  shoppingListUnit?: string;
+  /** Numeric shortages: deficit minus what the unchecked shopping rows already cover (same unit as `unit`). */
+  stillNeeded?: number;
 };
 
 export type MealConfirmDeducted = {
@@ -370,10 +382,14 @@ export function allocateIngredientsAgainstPool(
     const needed = quantityFromRow(ing.quantity);
     const unit = ing.unit ?? 'pcs';
     const lots = findPoolEntries(pool, ing);
+    // Vague lines ("蒜（少許）") report a CLEAN name + amount_note, never the stored suffix.
+    const vague = needed === 0 ? cleanVagueName(ing.name) : { name: ing.name, note: undefined };
+    const shownName = vague.name;
+    const notePart = vague.note ? { amount_note: vague.note, unit: '' } : {};
     const idPart = ing.ingredient_id ? { ingredient_id: ing.ingredient_id } : {};
 
     if (lots.length === 0) {
-      shortages.push({ ...idPart, name: ing.name, needed, available: 0, unit });
+      shortages.push({ ...idPart, name: shownName, needed, available: 0, unit, ...notePart });
       continue;
     }
 
@@ -401,11 +417,12 @@ export function allocateIngredientsAgainstPool(
       // available 0 so shopping deficit = full needed (count vs weight etc.)
       shortages.push({
         ...idPart,
-        name: ing.name,
+        name: shownName,
         needed,
         available: 0,
         unit,
         reason: 'unit_mismatch',
+        ...notePart,
       });
       continue;
     }
@@ -413,10 +430,11 @@ export function allocateIngredientsAgainstPool(
     if (remaining > EPS) {
       shortages.push({
         ...idPart,
-        name: ing.name,
+        name: shownName,
         needed,
         available: roundQty(needed - remaining),
         unit,
+        ...notePart,
       });
     } else {
       covered.push(ing.name);
@@ -436,6 +454,49 @@ export function allocateIngredientsAgainstPool(
  * Same item (normalized name or ingredient id) in convertible units is merged
  * into the first unit seen, so "eggs 2 pcs" + "eggs 2 pcs" -> 4 pcs.
  */
+/**
+ * Sets onShoppingList / shoppingListQuantity / shoppingListUnit from the user's unchecked
+ * shopping rows (canonical keys, unit + count<->mass conversion). A vague shortage is "on the
+ * list" when any row for the item exists; a numeric one when the converted total covers it.
+ */
+export function annotateOnShoppingList(
+  s: MealConfirmShortage,
+  rows: Array<{ name: string; quantity: string | null; unit: string | null; amount_note?: string | null }>,
+): void {
+  const key = canonicalIngredientKey(cleanVagueName(s.name).name);
+  const need = Math.max(0, s.needed - (s.available ?? 0));
+  let total = 0;
+  let found = false;
+  let firstUnit = '';
+  for (const row of rows) {
+    if (canonicalIngredientKey(cleanVagueName(row.name).name) !== key) continue;
+    found = true;
+    if (rowVagueNote(row) != null) continue;
+    const qty = quantityFromRow(row.quantity);
+    if (!firstUnit) firstUnit = row.unit ?? '';
+    const conv = unitsMatch(row.unit, s.unit)
+      ? qty
+      : convertQtyAcrossKinds(qty, row.unit, s.unit, row.name, s.name);
+    if (conv != null) total += conv;
+  }
+  if (!s.amount_note) s.stillNeeded = roundQty(Math.max(0, need - total));
+  if (!found) {
+    s.onShoppingList = false;
+    return;
+  }
+  if (s.amount_note || need <= EPS) {
+    s.onShoppingList = true;
+  } else {
+    s.onShoppingList = total + EPS >= need;
+  }
+  if (total > 0) {
+    s.shoppingListQuantity = roundQty(total);
+    s.shoppingListUnit = s.unit;
+  } else if (firstUnit) {
+    s.shoppingListUnit = firstUnit;
+  }
+}
+
 export function aggregateWeekShortages(
   mealShortages: MealConfirmShortage[][],
 ): MealConfirmShortage[] {
@@ -447,7 +508,7 @@ export function aggregateWeekShortages(
   for (const list of mealShortages) {
     for (const s of list) {
       const deficit = Math.max(0, s.needed - s.available);
-      if (deficit <= EPS) continue;
+      if (deficit <= EPS) continue; // vague lines (needed 0) never become week shortages
       const key = itemKey(s);
       let merged = false;
       for (const existing of out) {
@@ -621,6 +682,11 @@ export async function computeWeekAvailability(
   }
 
   const weekShortages = aggregateWeekShortages(shortfallLists);
+  const shoppingRows = shortfallLists.length
+    ? (await listShoppingListItems(db, userId)).filter((r) => r.checked === 0)
+    : [];
+  for (const m of meals) for (const sh of m.shortages) annotateOnShoppingList(sh, shoppingRows);
+  for (const sh of weekShortages) annotateOnShoppingList(sh, shoppingRows);
   const short = new Set(weekShortages.map((s) => nameKey(s.name)));
   return {
     meals,

@@ -1340,7 +1340,7 @@ export async function resumeAgentTurn(
     }
     return {
       kind: 'error',
-      message: 'No pending action to resume',
+      message: t('approvalHandled', resolveChatLanguage(input.language, [])),
       status: 404,
       code: ErrorCodes.NO_PENDING_ACTION,
     };

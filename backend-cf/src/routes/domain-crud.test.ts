@@ -2242,7 +2242,9 @@ describe('launch hardening: batching and query counts', () => {
     expect(mock.queries.filter((q) => q.includes('FROM recipes'))).toHaveLength(1);
     expect(mock.queries.filter((q) => q.includes('FROM meal_plans'))).toHaveLength(1);
     expect(mock.queries.filter((q) => q.includes('FROM pantry_items'))).toHaveLength(1);
-    expect(mock.queries.length).toBeLessThanOrEqual(5);
+    // + one unchecked-shopping-list query for the onShoppingList flags.
+    expect(mock.queries.filter((q) => q.includes('FROM shopping_list_items'))).toHaveLength(1);
+    expect(mock.queries.length).toBeLessThanOrEqual(6);
   });
 
   it('confirm loads the pantry once and applies all deductions in one batch', async () => {
@@ -2299,7 +2301,8 @@ describe('launch hardening: batching and query counts', () => {
     ]);
     expect(mock.batches).toHaveLength(1);
     expect(mock.batches[0]).toHaveLength(5);
-    expect(mock.queries.filter((q) => q.includes('SELECT') && q.includes('FROM folders'))).toHaveLength(1);
+    // list + one race re-check (only when seeding; duplicates from parallel first loads are removed)
+    expect(mock.queries.filter((q) => q.includes('SELECT') && q.includes('FROM folders'))).toHaveLength(2);
 
     mock.queries.length = 0;
     mock.batches.length = 0;
