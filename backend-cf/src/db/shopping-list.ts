@@ -1,13 +1,19 @@
 import { nowUnixSeconds } from '../lib/time';
 import {
   insertPantryStatement,
+  unitsCompatible,
   listPantryMatching,
   quantityInPantryUnit,
   updatePantryRowStatement,
   type PantryItemRow,
 } from './pantry';
 import { selectInChunks } from './sql-utils';
-import { canonicalRiceName, riceAliasesFor, standardConvert } from './units';
+import {
+  canonicalIngredientKey,
+  canonicalRiceName,
+  convertQtyBetweenItems,
+  cookState,
+} from './units';
 
 export type ShoppingListItemRow = {
   id: string;
@@ -48,6 +54,8 @@ export type ShoppingListItemInput = {
   unit: string;
   checked?: boolean;
   ingredient_id?: string;
+  /** Optional english singular key from the model; merges across languages when present. */
+  canonical_en?: string;
 };
 
 export type ShoppingListItemPatch = Partial<ShoppingListItemInput>;
@@ -213,7 +221,9 @@ export async function findUncheckedByNameUnitCi(
 }
 
 /**
- * Upsert by case-insensitive name + unit onto an unchecked row.
+ * Upsert by canonical ingredient key (cross-language: "Eggs" == "雞蛋") onto an unchecked
+ * row: same unit first, else any convertible unit (weight/volume, density, cooked rice ->
+ * raw). Incompatible units stay separate. The existing row keeps its display name.
  * Checked-only matches create a new unchecked row (do not revive checked lines).
  */
 export async function mergeAddShoppingListItem(
@@ -224,32 +234,36 @@ export async function mergeAddShoppingListItem(
   const unit = normalizeShoppingUnit(input.unit);
   const canonicalName = canonicalRiceName(input.name);
   if (canonicalName !== input.name) input = { ...input, name: canonicalName };
-  const isRice = canonicalName === '米' || canonicalName === 'rice';
-  let existing = await findUncheckedByNameUnitCi(db, userId, input.name, unit);
+  const key = canonicalIngredientKey(input.name, input.canonical_en);
+  const { results } = await db
+    .prepare(
+      `SELECT * FROM shopping_list_items
+       WHERE user_id = ? AND checked = 0 ORDER BY created_at ASC`,
+    )
+    .bind(userId)
+    .all<ShoppingListItemRow>();
+  const candidates = (results ?? [])
+    .filter((r) => canonicalIngredientKey(r.name) === key)
+    .sort((a, b) => Number(cookState(canonicalRiceName(a.name)) === 'cooked') - Number(cookState(canonicalRiceName(b.name)) === 'cooked'));
+  // Same unit first, else any convertible unit; quantities always go through the cooked/raw
+  // factor so "白飯（冷飯）600 g" adds 200 g of raw rice.
+  const sameUnit = candidates.filter(
+    (r) => normalizeShoppingUnit(r.unit).toLowerCase() === unit.toLowerCase(),
+  );
+  let existing: ShoppingListItemRow | null = null;
   let addQty = input.quantity;
-  if (!existing) {
-    // Same name, different but convertible unit (e.g. 22.5 g + 1 kg): merge
-    // additively in the existing row's unit. Incompatible units stay separate.
-    const names = isRice ? riceAliasesFor(canonicalName) : [input.name.trim()];
-    const { results } = await db
-      .prepare(
-        `SELECT * FROM shopping_list_items
-         WHERE user_id = ? AND checked = 0 AND name COLLATE NOCASE IN (${names.map(() => '?').join(',')})
-         ORDER BY created_at ASC`,
-      )
-      .bind(userId, ...names)
-      .all<ShoppingListItemRow>();
-    for (const row of results ?? []) {
-      const converted = standardConvert(
-        input.quantity,
-        unit,
-        normalizeShoppingUnit(row.unit),
-      );
-      if (converted !== null) {
-        existing = row;
-        addQty = converted;
-        break;
-      }
+  for (const row of [...sameUnit, ...candidates.filter((r) => !sameUnit.includes(r))]) {
+    const converted = convertQtyBetweenItems(
+      input.quantity,
+      unit,
+      normalizeShoppingUnit(row.unit),
+      input.name,
+      canonicalRiceName(row.name),
+    );
+    if (converted !== null) {
+      existing = row;
+      addQty = converted;
+      break;
     }
   }
   if (!existing) {
@@ -266,6 +280,74 @@ export async function mergeAddShoppingListItem(
     throw new Error('Failed to merge shopping list item');
   }
   return { item: updated, merged: true };
+}
+
+/**
+ * Merge-on-read: collapse existing duplicate rows that share a canonical ingredient key and
+ * have convertible units (quantities summed into the oldest row, the rest deleted). Only
+ * unchecked, not-yet-pantry-synced rows are touched, so a checked-off line is never revived.
+ * Idempotent: a second run finds nothing to merge. Returns how many rows were removed.
+ */
+export async function collapseShoppingDuplicates(
+  db: D1Database,
+  userId: string,
+): Promise<number> {
+  const { results } = await db
+    .prepare(
+      `SELECT * FROM shopping_list_items
+       WHERE user_id = ? AND checked = 0 AND COALESCE(has_been_added_to_pantry, 0) = 0
+       ORDER BY created_at ASC, id ASC`,
+    )
+    .bind(userId)
+    .all<ShoppingListItemRow>();
+  const byKey = new Map<string, ShoppingListItemRow[]>();
+  for (const r of results ?? []) {
+    const key = canonicalIngredientKey(r.name);
+    if (!key) continue;
+    byKey.set(key, [...(byKey.get(key) ?? []), r]);
+  }
+  // Survivors are raw / plain rows, never a cooked-state line (so quantities stay in raw units).
+  const isCooked = (r: ShoppingListItemRow) => cookState(canonicalRiceName(r.name)) === 'cooked';
+  for (const [k, rows] of byKey) byKey.set(k, [...rows.filter((r) => !isCooked(r)), ...rows.filter(isCooked)]);
+  let removed = 0;
+  for (const group of byKey.values()) {
+    if (group.length < 2) continue;
+    // Survivors: one per distinct (non-convertible) unit family, in creation order.
+    const survivors: Array<{ row: ShoppingListItemRow; qty: number; touched: boolean }> = [];
+    for (const row of group) {
+      const qty = quantityFromRow(row.quantity);
+      let target: { row: ShoppingListItemRow; qty: number; touched: boolean } | null = null;
+      let add = qty;
+      for (const s of survivors) {
+        const conv = convertQtyBetweenItems(
+          qty,
+          normalizeShoppingUnit(row.unit),
+          normalizeShoppingUnit(s.row.unit),
+          canonicalRiceName(row.name),
+          canonicalRiceName(s.row.name),
+        );
+        if (conv !== null) {
+          target = s;
+          add = conv;
+          break;
+        }
+      }
+      if (!target) {
+        survivors.push({ row, qty, touched: false });
+        continue;
+      }
+      target.qty += add;
+      target.touched = true;
+      if (await deleteShoppingListItem(db, userId, row.id).then((r) => r.status === 'deleted')) removed += 1;
+    }
+    for (const s of survivors) {
+      if (!s.touched) continue;
+      await updateShoppingListItem(db, userId, s.row.id, {
+        quantity: Math.round(s.qty * 10000) / 10000,
+      });
+    }
+  }
+  return removed;
 }
 
 export class VersionConflictError extends Error {
@@ -410,9 +492,17 @@ class PantryWorkingSet {
     this.rows = rows.map((r) => ({ ...r }));
   }
 
-  findByNameCi(name: string): PantryItemRow | null {
+  findByNameCi(name: string, unit?: string | null): PantryItemRow | null {
     const lower = name.toLowerCase();
-    return this.rows.find((r) => r.name.toLowerCase() === lower) ?? null;
+    const exact = this.rows.find((r) => r.name.toLowerCase() === lower);
+    if (exact) return exact;
+    // Same ingredient in another language/spelling, only with compatible units.
+    const key = canonicalIngredientKey(name);
+    return (
+      this.rows.find(
+        (r) => canonicalIngredientKey(r.name) === key && unitsCompatible(r.unit, unit),
+      ) ?? null
+    );
   }
 
   findByIngredientId(ingredientId: string): PantryItemRow | null {
@@ -438,7 +528,7 @@ function planPantryMergeAdd(
   now: number,
   writes: D1PreparedStatement[],
 ): void {
-  const existing = pantry.findByNameCi(input.name);
+  const existing = pantry.findByNameCi(input.name, input.unit);
   if (!existing) {
     const row: PantryItemRow = {
       id: crypto.randomUUID(),

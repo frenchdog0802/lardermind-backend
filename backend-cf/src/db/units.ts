@@ -5,6 +5,8 @@
  * Kept dependency-free so db/meal-plan.ts and the agent tools can share it.
  */
 
+import { INGREDIENT_ALIAS_LINES } from './ingredient-aliases';
+
 export const WEIGHT_UNITS = ['g', 'kg', 'oz', 'lb'] as const;
 export const VOLUME_UNITS = ['ml', 'l', 'tsp', 'tbsp', 'cup'] as const;
 export const COUNT_UNITS = [
@@ -179,12 +181,9 @@ function singularToken(t: string): string {
   return t;
 }
 
-/**
- * Comparison key for an ingredient / pantry name: lowercase, no parentheticals
- * or filler adjectives, singular tokens ("Eggs" == "egg", "Tomatoes" == "tomato").
- */
-export function ingredientNameKey(name: string | null | undefined): string {
-  const base = (name ?? '')
+/** Legacy English-only key: lowercase, no parentheticals / filler adjectives, singular tokens. */
+function legacyNameKey(name: string): string {
+  const base = name
     .toLowerCase()
     .replace(/\([^)]*\)/g, ' ')
     .replace(/[,;]+/g, ' ')
@@ -202,9 +201,108 @@ export function ingredientNameKey(name: string | null | undefined): string {
 }
 
 // ---------------------------------------------------------------------------
+// Canonical (cross-language) ingredient keys
+// ---------------------------------------------------------------------------
+
+const CJK_CHAR = /[\u3400-\u9fff]/;
+const CUT_EN = new Set(['fillet', 'filet', 'slice', 'piece', 'chunk', 'cube', 'strip', 'steak', 'cut', 'diced', 'sliced', 'minced', 'chopped', 'boneless', 'skinless', 'frozen', 'fresh']);
+const CUT_ZH_SUFFIX = /[片塊块條条絲丝末粒段丁碎]$/;
+const CUT_ZH_PREFIX = /^(?:新鮮|新鲜|有機|有机|去皮|去骨|無骨|无骨|冷凍|冷冻|生|熟|切)/;
+
+function aliasText(raw: string): string {
+  return raw
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/\([^)]*\)|\[[^\]]*\]/g, ' ')
+    .replace(/[^\p{L}\p{N}\s-]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function singularPhrase(text: string): string {
+  return text.split(' ').map(singularToken).join(' ');
+}
+
+let aliasMap: Map<string, string> | null = null;
+function aliases(): Map<string, string> {
+  if (aliasMap) return aliasMap;
+  const m = new Map<string, string>();
+  const put = (alias: string, canon: string) => {
+    const t = aliasText(alias);
+    if (t && !m.has(t)) m.set(t, canon);
+    const sg = singularPhrase(t);
+    if (sg && !m.has(sg)) m.set(sg, canon);
+  };
+  // Canonical words first so an alias of another entry can never steal them.
+  for (const [canon] of INGREDIENT_ALIAS_LINES) put(canon, canon);
+  for (const [canon, list] of INGREDIENT_ALIAS_LINES) for (const a of list) put(a, canon);
+  aliasMap = m;
+  return m;
+}
+
+function lookupAlias(text: string): string | null {
+  const m = aliases();
+  return m.get(text) ?? m.get(singularPhrase(text)) ?? null;
+}
+
+/** Resolve a (cleaned) name to its canonical english key, trying cut-word / prefix stripping. */
+function resolveCanonical(raw: string): string | null {
+  let text = aliasText(raw);
+  if (!text) return null;
+  for (let i = 0; i < 4; i++) {
+    const hit = lookupAlias(text);
+    if (hit) return hit;
+    let next = text;
+    if (CJK_CHAR.test(text)) {
+      next = text.replace(CUT_ZH_SUFFIX, '').replace(CUT_ZH_PREFIX, '').replace(/\s+/g, '');
+    } else {
+      const toks = text.split(' ');
+      while (toks.length > 1 && CUT_EN.has(singularToken(toks[toks.length - 1]!))) toks.pop();
+      while (toks.length > 1 && (CUT_EN.has(toks[0]!) || NAME_NOISE.has(toks[0]!))) toks.shift();
+      next = toks.join(' ');
+    }
+    if (next === text || !next) return null;
+    text = next;
+  }
+  return null;
+}
+
+/**
+ * Cross-language identity of an ingredient: "Eggs" == "雞蛋" == "egg", "Salmon Fillets" ==
+ * "鮭魚", "白飯（冷飯）" == "cooked rice" == "rice". `canonicalEn` (the model's english
+ * singular key, optional) takes precedence when given. Unknown names fall back to their
+ * normalized (singular, noise-free) text, so unrelated items never merge.
+ */
+export function canonicalIngredientKey(
+  name: string | null | undefined,
+  canonicalEn?: string | null,
+): string {
+  const hint = canonicalEn?.trim();
+  if (hint) {
+    const k = resolveCanonical(hint) ?? legacyNameKey(hint);
+    if (k) return k;
+  }
+  const n = name ?? '';
+  const hit = resolveCanonical(n);
+  if (hit) return hit;
+  const legacy = legacyNameKey(n);
+  if (CJK_CHAR.test(legacy)) return aliasText(legacy).replace(/\s+/g, '');
+  return legacy;
+}
+
+/**
+ * Comparison key for an ingredient / pantry name: the canonical cross-language key
+ * (singular english for known ingredients, normalized text otherwise).
+ */
+export function ingredientNameKey(name: string | null | undefined): string {
+  return canonicalIngredientKey(name);
+}
+
+// ---------------------------------------------------------------------------
 // Cooked vs dry staples (rice, pasta, ...): one item, converted by weight ratio
 // ---------------------------------------------------------------------------
 
+const COOKED_RICE_ZH = /^(?:白飯|米飯|熟飯|冷飯|剩飯|隔夜飯|白饭|米饭|熟饭|冷饭|飯|饭)$/;
 const COOKED_TOKENS = new Set(['cooked']);
 const DRY_TOKENS = new Set(['dry', 'dried', 'uncooked', 'raw']);
 const COOK_STATE_TOKENS = new Set([...COOKED_TOKENS, ...DRY_TOKENS]);
@@ -237,6 +335,9 @@ function stapleOf(tokens: string[]): number | null {
 
 /** 'cooked' | 'dry' for a staple name; null when the name is not a staple or has no state word. */
 export function cookState(name: string | null | undefined): 'cooked' | 'dry' | null {
+  // Chinese cooked rice (白飯 / 米飯 / 冷飯 …, any parenthetical note ignored).
+  const zh = (name ?? '').normalize('NFKC').replace(/\([^)]*\)/g, '').trim();
+  if (COOKED_RICE_ZH.test(zh)) return 'cooked';
   const tokens = (name ?? '')
     .toLowerCase()
     .replace(/\([^)]*\)/g, ' ')
@@ -260,6 +361,10 @@ export function cookedStateFactor(
   const f = cookState(fromName) ?? 'dry';
   const t = cookState(toName) ?? 'dry';
   if (f === t) return 1;
+  if (COOKED_RICE_ZH.test((fromName ?? '').normalize('NFKC').replace(/\([^)]*\)/g, '').trim()) ||
+      COOKED_RICE_ZH.test((toName ?? '').normalize('NFKC').replace(/\([^)]*\)/g, '').trim())) {
+    return f === 'dry' ? 3 : 1 / 3;
+  }
   const tokens = `${fromName ?? ''} ${toName ?? ''}`
     .toLowerCase()
     .split(/[\s,;]+/)
@@ -369,6 +474,62 @@ export function normalizeToolQuantity(
 }
 
 // ---------------------------------------------------------------------------
+// Vague amounts ("少許", "to taste"): never given an invented number
+// ---------------------------------------------------------------------------
+
+const VAGUE_RE =
+  /^(?:少許|少许|適量|适量|適當|适当|適度|适度|一點點?|一点点?|些許|些许|少少|依喜好|隨意|随意|a\s+(?:pinch|dash|splash|bit|little|touch|handful|sprinkle|drizzle)(?:\s+of)?|(?:a\s+)?(?:pinch|dash|splash|handful)(?:\s+of)?|to\s+taste|as\s+needed|as\s+desired|some|a\s+little|a\s+bit|a\s+touch|little|bit|taste)$/i;
+
+/** The vague-amount phrase ("少許", "to taste", "a pinch"…) when `text` is one, else null. */
+export function vagueAmountNote(text: unknown): string | null {
+  if (typeof text !== 'string') return null;
+  const t = text.normalize('NFKC').trim().replace(/^[（(]|[)）]$/g, '').trim();
+  return t && VAGUE_RE.test(t) ? t : null;
+}
+
+const TRAILING_PAREN = /\s*[（(]([^()（）]*)[)）]\s*$/;
+
+/** "黑胡椒（少許）" -> { base: "黑胡椒", note: "少許" }; null when the name has no vague suffix. */
+export function splitVagueName(name: string): { base: string; note: string } | null {
+  const m = TRAILING_PAREN.exec(name);
+  if (!m) return null;
+  const note = vagueAmountNote(m[1]);
+  return note ? { base: name.slice(0, m.index).trim(), note } : null;
+}
+
+/** "黑胡椒（少許）" / "black pepper (to taste)". */
+export function nameWithAmountNote(name: string, note: string): string {
+  const cjk = CJK_CHAR.test(name) || CJK_CHAR.test(note);
+  return cjk ? `${name}（${note}）` : `${name} (${note})`;
+}
+
+/**
+ * Detects a vague-amount ingredient line from model arguments: an explicit `amount_note`, a
+ * vague word in `unit` / `quantity`, or a vague "(少許)" suffix on the name. Returns the name
+ * carrying the note; callers store quantity 0 and an empty unit (no fabricated numbers).
+ */
+export function vagueIngredient(raw: {
+  name?: unknown;
+  quantity?: unknown;
+  unit?: unknown;
+  amount_note?: unknown;
+}): { name: string; note: string } | null {
+  const name = typeof raw.name === 'string' ? raw.name.trim() : '';
+  if (!name) return null;
+  const split = splitVagueName(name);
+  const base = split?.base || name;
+  const hasQty = typeof raw.quantity === 'number' && Number.isFinite(raw.quantity) && raw.quantity > 0;
+  const explicit = typeof raw.amount_note === 'string' ? raw.amount_note.trim() : '';
+  const note =
+    split?.note ??
+    vagueAmountNote(raw.unit) ??
+    vagueAmountNote(raw.quantity) ??
+    vagueAmountNote(explicit) ??
+    (explicit && !hasQty ? explicit : null);
+  return note ? { name: nameWithAmountNote(base, note), note } : null;
+}
+
+// ---------------------------------------------------------------------------
 // Shopping hygiene: tap water is never shopped for; cooked rice is bought raw
 // ---------------------------------------------------------------------------
 
@@ -407,7 +568,6 @@ export function riceAliasesFor(canonical: string): string[] {
   return RICE_ALIASES.filter((a) => /[\u3400-\u9fff]/.test(a) === zh);
 }
 
-const COOKED_RICE_ZH = /^(?:白飯|米飯|熟飯|白饭|米饭|熟饭|飯|饭)$/;
 
 /**
  * A cooked-rice / cooked-staple shopping line becomes the raw staple using the cooked/dry
@@ -419,7 +579,7 @@ export function cookedToRawItem(
   quantity: number,
   unit: string,
 ): { name: string; quantity: number; unit: string } | null {
-  const zhRice = COOKED_RICE_ZH.test(name.trim());
+  const zhRice = COOKED_RICE_ZH.test(name.normalize('NFKC').replace(/\([^)]*\)/g, '').trim());
   if (!zhRice && cookState(name) !== 'cooked') return null;
   const kind = unitKind(unit);
   if (kind !== 'weight' && kind !== 'volume') return null;

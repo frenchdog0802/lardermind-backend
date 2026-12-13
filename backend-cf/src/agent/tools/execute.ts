@@ -46,10 +46,13 @@ import {
 import {
   listShoppingListItems,
   mergeAddShoppingListItem,
+  collapseShoppingDuplicates,
   toShoppingListItemDto,
 } from '../../db/shopping-list';
 import {
-  ingredientNameKey,
+  canonicalIngredientKey,
+  vagueIngredient,
+  splitVagueName,
   convertQty,
   normalizeToolQuantity,
   normalizeToolUnit,
@@ -179,7 +182,7 @@ const PLAN_MEALS_MAX = PLAN_MEALS_MAX_ENTRIES;
 /** Serving size stated on planned recipes when preferences do not say. */
 const DEFAULT_SERVINGS = 2;
 
-type ShoppingItem = { name: string; quantity: number; unit: string };
+type ShoppingItem = { name: string; quantity: number; unit: string; canonical_en?: string };
 type ShoppingHygiene = {
   items: ShoppingItem[];
   skipped: Array<{ name: string; reason: 'tap_water' }>;
@@ -200,7 +203,7 @@ function shoppingHygiene(input: ShoppingItem[]): ShoppingHygiene {
         from: `${item.name} ${item.quantity} ${item.unit}`,
         to: `${raw.name} ${raw.quantity} ${raw.unit}`,
       });
-      out.items.push(raw);
+      out.items.push(item.canonical_en ? { ...raw, canonical_en: item.canonical_en } : raw);
     } else {
       out.items.push(item);
     }
@@ -208,7 +211,10 @@ function shoppingHygiene(input: ShoppingItem[]): ShoppingHygiene {
   return out;
 }
 
-function shortagesToShoppingDetailed(shortages: MealConfirmShortage[]): ShoppingHygiene {
+function shortagesToShoppingDetailed(
+  shortages: MealConfirmShortage[],
+  hints?: Map<string, string>,
+): ShoppingHygiene {
   const wanted: ShoppingItem[] = [];
   for (const s of shortages) {
     const name = s.name?.trim();
@@ -216,7 +222,13 @@ function shortagesToShoppingDetailed(shortages: MealConfirmShortage[]): Shopping
     const qty = Number.isFinite(s.needed) ? Math.max(0, s.needed) : 0;
     if (qty <= 0) continue;
     const norm = normalizeToolQuantity(name, qty, s.unit);
-    wanted.push({ name, quantity: norm.quantity, unit: norm.unit });
+    const canonical = hints?.get(name.toLowerCase());
+    wanted.push({
+      name,
+      quantity: norm.quantity,
+      unit: norm.unit,
+      ...(canonical ? { canonical_en: canonical } : {}),
+    });
   }
   const h = shoppingHygiene(wanted);
   h.items = h.items.map((i) => ({ ...i, quantity: roundKitchenQuantity(i.quantity, i.unit, 'up') }));
@@ -271,6 +283,7 @@ async function executeAddMealPlanShortages(
   db: D1Database,
   userId: string,
   args: Record<string, unknown>,
+  hints?: Map<string, string>,
 ): Promise<ToolExecResult> {
   const from = asString(args.from).trim();
   const to = asString(args.to).trim();
@@ -282,7 +295,7 @@ async function executeAddMealPlanShortages(
     };
   }
   const week = await computeWeekAvailability(db, userId, from, to);
-  const hygiene = shortagesToShoppingDetailed(week.weekShortages);
+  const hygiene = shortagesToShoppingDetailed(week.weekShortages, hints);
   const wanted = hygiene.items;
   const existing = (await listShoppingListItems(db, userId)).filter(
     (r) => r.checked === 0,
@@ -292,10 +305,10 @@ async function executeAddMealPlanShortages(
   const skipped: Array<{ name: string; reason: string; meal_name?: string }> = [];
   let mergedCount = 0;
   for (const item of wanted) {
-    const key = ingredientNameKey(item.name);
+    const key = canonicalIngredientKey(item.name, item.canonical_en);
     let already = 0;
     for (const row of existing) {
-      if (ingredientNameKey(row.name) !== key) continue;
+      if (canonicalIngredientKey(row.name) !== key) continue;
       const qty = Number(row.quantity ?? 0) || 0;
       const conv =
         normalizeUnitKey(row.unit) === normalizeUnitKey(item.unit)
@@ -363,22 +376,30 @@ function asNumber(v: unknown, fallback = 0): number {
   return fallback;
 }
 
-function itemListFromArgs(args: Record<string, unknown>): Array<{
-  name: string;
-  quantity: number;
-  unit: string;
-}> {
+type ListItem = { name: string; quantity: number; unit: string; canonical_en?: string };
+
+function itemListFromArgs(args: Record<string, unknown>): ListItem[] {
   const raw = Array.isArray(args.items) ? args.items : [];
-  const out: Array<{ name: string; quantity: number; unit: string }> = [];
+  const out: ListItem[] = [];
   for (const item of raw) {
     if (!item || typeof item !== 'object') continue;
     const obj = item as Record<string, unknown>;
-    const name = asString(obj.name).trim();
+    let name = asString(obj.name).trim();
     if (!name) continue;
+    const canonical = asString(obj.canonical_en).trim();
+    const hint = canonical ? { canonical_en: canonical } : {};
+    // "pepper, a pinch" on a shopping/pantry line: one unit to buy, never an invented amount.
+    const vague = vagueIngredient(obj);
+    if (vague) {
+      name = splitVagueName(vague.name)?.base || name;
+      out.push({ name, quantity: 1, unit: 'pcs', ...hint });
+      continue;
+    }
     const quantity = asNumber(obj.quantity, 1);
     out.push({
       name,
       ...normalizeToolQuantity(name, quantity, asString(obj.unit)),
+      ...hint,
     });
   }
   return out;
@@ -580,6 +601,17 @@ export function ingredientInputsFromArgs(
     const obj = item as Record<string, unknown>;
     const name = asString(obj.name).trim();
     if (!name) continue;
+    // Vague amounts ("少許", "to taste") are saved as such: no number, no unit conversion.
+    const vague = vagueIngredient(obj);
+    if (vague) {
+      out.push({
+        name: vague.name,
+        quantity: 0,
+        unit: '',
+        ...(typeof obj.ingredient_id === 'string' ? { ingredient_id: obj.ingredient_id } : {}),
+      });
+      continue;
+    }
     const quantity = asNumber(obj.quantity, 0);
     const unitRaw = typeof obj.unit === 'string' ? obj.unit.trim() : '';
     const norm = normalizeToolQuantity(name, quantity, unitRaw, 'recipe');
@@ -886,6 +918,18 @@ async function executePlanMeals(
   const existingInSlot = await existingNamesInSlots(db, userId, slice);
   const replaceRows = mode === 'replace' ? await plannedRowsInSlots(db, userId, slice) : new Map<string, SlotRow[]>();
   const clearedSlots = new Set<string>();
+  // canonical_en the model gave per ingredient name, reused for the merged shopping step.
+  const canonicalHints = new Map<string, string>();
+  for (const e of slice) {
+    const ings = e && typeof e === 'object' ? (e as Record<string, unknown>).ingredients : null;
+    if (!Array.isArray(ings)) continue;
+    for (const ing of ings) {
+      const o = ing && typeof ing === 'object' ? (ing as Record<string, unknown>) : {};
+      const nm = asString(o.name).trim();
+      const ce = asString(o.canonical_en).trim();
+      if (nm && ce) canonicalHints.set(nm.toLowerCase(), ce);
+    }
+  }
   const replaced: Array<{ serving_date: string; meal_type: string; meal_name: string }> = [];
   const alreadyPlanned: Array<{ serving_date: string; meal_type: string; meal_name: string }> = [];
   const normName = normalizeRecipeName;
@@ -1024,10 +1068,12 @@ async function executePlanMeals(
   if (args.addShortagesToShoppingList !== false && created.length > 0) {
     const dates = created.map((m) => m.serving_date).sort();
     try {
-      shopping = await executeAddMealPlanShortages(db, userId, {
-        from: dates[0],
-        to: dates[dates.length - 1],
-      });
+      shopping = await executeAddMealPlanShortages(
+        db,
+        userId,
+        { from: dates[0], to: dates[dates.length - 1] },
+        canonicalHints,
+      );
     } catch {
       shopping = null;
     }
@@ -1289,6 +1335,7 @@ async function executeToolRaw(
       };
     }
     case 'getShoppingList': {
+      await collapseShoppingDuplicates(db, userId);
       const rows = await listShoppingListItems(db, userId);
       const items = rows.map((r) => {
         const d = toShoppingListItemDto(r);

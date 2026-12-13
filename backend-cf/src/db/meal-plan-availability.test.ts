@@ -190,7 +190,7 @@ describe('softReserveFromAllocatedPool', () => {
       unit: 'g',
       reason: 'unit_mismatch',
     });
-    expect(pool.get('name:排骨')?.quantity).toBe(10);
+    expect(pool.get('name:pork rib')?.quantity).toBe(10);
   });
 
   it('closed-loop: dropping a meal from allocation restores available (cancel model)', () => {

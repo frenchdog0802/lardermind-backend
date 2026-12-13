@@ -40,8 +40,12 @@ function humanizeIdent(id: string): string {
   return id.replace(/_/g, ' ').replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase();
 }
 
+/** "(converted from 1 tsp)" / 「（由 1 茶匙換算）」: the server never converts vague amounts, so such notes are invented. */
+const CONVERSION_NOTE_RE =
+  /\s*[（(]\s*(?:(?:auto(?:matically)?[- ]?)?converted|conversion|approx(?:imately)?\.? (?:from|converted)|換算|换算|轉換|转换|折算|由[^）)]{0,12}(?:換算|换算|轉換|转换|折算))[^）)]*[)）]/gi;
+
 function scrubPlain(text: string, language: ChatLanguage): string {
-  let out = text;
+  let out = text.replace(CONVERSION_NOTE_RE, '');
   // 1. Parenthetical key/value dumps with an unknown key: "(fooBar 3)", "(foo_bar: 3, baz: 1)" -> dropped.
   const kv = `${IDENT}\\s*[:=]?\\s*[\\w.-]+`;
   const dump = new RegExp(`\\s*[（(]\\s*${kv}(?:\\s*[,，、;]\\s*${kv})*\\s*[)）]`, 'g');

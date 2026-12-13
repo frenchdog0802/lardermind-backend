@@ -1,5 +1,5 @@
 import { findPantryByNameLoose, getPantryItem } from '../../db/pantry';
-import { normalizeToolQuantity, normalizeToolUnit } from '../../db/units';
+import { normalizeToolQuantity, normalizeToolUnit, vagueIngredient } from '../../db/units';
 
 type ToolCallLike = { name: string; arguments: Record<string, unknown> };
 
@@ -154,6 +154,7 @@ export async function normalizeToolCallArgs<T extends ToolCallLike>(
           const item = asRecord(raw);
           if (!item) return raw;
           const name = typeof item.name === 'string' ? item.name : '';
+          if (vagueIngredient(item)) return { ...item, quantity: 1, unit: 'pcs' };
           return {
             ...item,
             ...normalizeToolQuantity(
@@ -216,6 +217,12 @@ export async function normalizeToolCallArgs<T extends ToolCallLike>(
           ingredients: args.ingredients.map((raw) => {
             const ing = asRecord(raw);
             if (!ing) return raw;
+            // Vague amounts stay vague: the card and the save show "黑胡椒（少許）", no number.
+            const vague = vagueIngredient(ing);
+            if (vague) {
+              const { amount_note: _note, ...rest } = ing;
+              return { ...rest, name: vague.name, quantity: 0, unit: '' };
+            }
             return {
               ...ing,
               ...normalizeToolQuantity(

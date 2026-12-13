@@ -1,5 +1,6 @@
 import { nowUnixSeconds } from '../lib/time';
 import { ensureUncategorizedFolder } from './folder';
+import { splitVagueName } from './units';
 import { selectInChunks, type PageParams } from './sql-utils';
 
 export type RecipeRow = {
@@ -29,6 +30,8 @@ export type RecipeIngredientDto = {
   quantity: number;
   unit: string;
   ingredient_id?: string;
+  /** Present for vague amounts ("少許", "to taste"): quantity is 0 and must not be shown as a number. */
+  amount_note?: string;
 };
 
 export type RecipeDto = {
@@ -85,6 +88,10 @@ function toIngredientDto(row: RecipeIngredientRow): RecipeIngredientDto {
     unit: row.unit ?? 'pcs',
   };
   if (row.ingredient_id) dto.ingredient_id = row.ingredient_id;
+  if (dto.quantity === 0) {
+    const vague = splitVagueName(row.name);
+    if (vague) dto.amount_note = vague.note;
+  }
   return dto;
 }
 

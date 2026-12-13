@@ -115,6 +115,10 @@ export const COOKING_TOOLS: LlmToolDefinition[] = [
                   enum: UNIT_ENUM,
                   description: UNIT_RULE,
                 },
+                canonical_en: {
+                  type: 'string',
+                  description: 'Optional English singular name of the item (egg, tomato, salmon, soy sauce) so the same item in another language merges.',
+                },
               },
               required: ['name', 'quantity'],
             },
@@ -218,6 +222,10 @@ export const COOKING_TOOLS: LlmToolDefinition[] = [
                   enum: UNIT_ENUM,
                   description: UNIT_RULE,
                 },
+                canonical_en: {
+                  type: 'string',
+                  description: 'Optional English singular name of the item (egg, tomato, salmon, soy sauce) so the same item in another language merges.',
+                },
               },
               required: ['name', 'quantity'],
             },
@@ -250,13 +258,18 @@ export const COOKING_TOOLS: LlmToolDefinition[] = [
               properties: {
                 name: { type: 'string' },
                 quantity: { type: 'number' },
+                amount_note: {
+                  type: 'string',
+                  description:
+                    "Vague amount exactly as the user wrote it ('to taste', '少許', 'a pinch'). For such items omit quantity and unit; NEVER invent a number or convert it (no '1 tsp').",
+                },
                 unit: {
                   type: 'string',
                   enum: UNIT_ENUM,
                   description: `Unit from the recipe text (cup and tbsp stay cup/tbsp; do not convert to ml). ${UNIT_RULE}`,
                 },
               },
-              required: ['name', 'unit'],
+              required: ['name'],
             },
           },
           folder_id: { type: 'string' },
@@ -289,13 +302,18 @@ export const COOKING_TOOLS: LlmToolDefinition[] = [
               properties: {
                 name: { type: 'string' },
                 quantity: { type: 'number' },
+                amount_note: {
+                  type: 'string',
+                  description:
+                    "Vague amount exactly as the user wrote it ('to taste', '少許', 'a pinch'). For such items omit quantity and unit; NEVER invent a number or convert it (no '1 tsp').",
+                },
                 unit: {
                   type: 'string',
                   enum: UNIT_ENUM,
                   description: `Unit from the recipe text (do not convert cups/tbsp to ml). ${UNIT_RULE}`,
                 },
               },
-              required: ['name', 'unit'],
+              required: ['name'],
             },
           },
           folder_id: { type: 'string' },
@@ -379,8 +397,14 @@ export const COOKING_TOOLS: LlmToolDefinition[] = [
                       name: { type: 'string' },
                       quantity: { type: 'number' },
                       unit: { type: 'string', enum: UNIT_ENUM },
+                      amount_note: {
+                        type: 'string',
+                        description:
+                          "Vague amount as the user wrote it ('to taste', '少許'): omit quantity and unit; never invent a number.",
+                      },
+                      canonical_en: { type: 'string', description: 'Optional English singular ingredient name (egg, salmon).' },
                     },
-                    required: ['name', 'unit'],
+                    required: ['name'],
                   },
                 },
                 steps: {

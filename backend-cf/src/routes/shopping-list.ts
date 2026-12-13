@@ -14,6 +14,7 @@ import {
 import {
   assertBatchSize,
   mergeAddShoppingListItem,
+  collapseShoppingDuplicates,
   deleteShoppingListItem,
   getShoppingListItem,
   listShoppingListItems,
@@ -123,6 +124,8 @@ async function runIdempotent(
 shoppingListRoutes.get('/api/shopping-list', async (c) => {
   const userId = c.get('userId');
   const query = c.req.query('query');
+  // Merge-on-read: collapse cross-language duplicates (Eggs + 雞蛋) once, persistently.
+  await collapseShoppingDuplicates(c.env.DB, userId);
   const rows = await listShoppingListItems(c.env.DB, userId, query);
   return c.json(ok(rows.map(toShoppingListItemDto)));
 });

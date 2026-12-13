@@ -298,13 +298,29 @@ export async function deletePantryItem(
   return (result.meta?.changes ?? 0) > 0;
 }
 
+/** Same unit, one side blank, or convertible within a measurement family. */
+export function unitsCompatible(a: string | null | undefined, b: string | null | undefined): boolean {
+  const ca = canonicalUnit(a);
+  const cb = canonicalUnit(b);
+  if (!a?.trim() || !b?.trim()) return true;
+  if (ca && cb) return ca === cb || standardConvert(1, ca, cb) !== null;
+  return a.trim().toLowerCase() === b.trim().toLowerCase();
+}
+
 /** Upsert by case-insensitive name: add quantity onto existing row when found. */
 export async function mergeAddPantryItem(
   db: D1Database,
   userId: string,
   input: PantryItemInput,
 ): Promise<{ item: PantryItemRow; merged: boolean }> {
-  const existing = await findByNameCi(db, userId, input.name);
+  // Exact CI name first, then the same ingredient in another language/spelling
+  // ("雞蛋" ~ "Eggs") when the units are compatible (never merge 2 pcs into 500 g).
+  const existing =
+    (await findByNameCi(db, userId, input.name)) ??
+    (await listPantryItems(db, userId)).find(
+      (r) => namesMatch(r.name, input.name) && unitsCompatible(r.unit, input.unit),
+    ) ??
+    null;
   if (!existing) {
     const item = await createPantryItem(db, userId, input);
     return { item, merged: false };
