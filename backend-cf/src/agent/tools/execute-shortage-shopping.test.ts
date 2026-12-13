@@ -26,7 +26,8 @@ vi.mock('../../db/recipe', async (orig) => ({
   listIngredientRowsForRecipes: async (_db: unknown, ids: string[]) =>
     new Map(ids.map((id) => [id, state.ingredients.get(id) ?? []] as const)),
 }));
-vi.mock('../../db/shopping-list', async (orig) => ({
+vi.mock('../../db/shopping-list', async (orig) => {
+  const mod = {
   ...(await orig<typeof import('../../db/shopping-list')>()),
   listShoppingListItems: async () => state.shopping,
   mergeAddShoppingListItem: async (
@@ -60,7 +61,16 @@ vi.mock('../../db/shopping-list', async (orig) => ({
     state.shopping.push(row);
     return { item: row, merged: false };
   },
-}));
+  };
+  return {
+    ...mod,
+    mergeAddShoppingListItems: async (d: unknown, u: string, items: Array<{ name: string; quantity: number; unit: string }>) => {
+      const out = [];
+      for (const it of items) out.push(await mod.mergeAddShoppingListItem(d, u, it));
+      return out;
+    },
+  };
+});
 
 // Imported after the mocks are registered.
 const { executeTool } = await import('./execute');

@@ -35,6 +35,7 @@ import {
   resolvePlanRecipe,
   toMealPlanDto,
   unitsMatch,
+  addDaysYmd,
   type MealConfirmShortage,
   type PantrySoftReserveEntry,
 } from '../../db/meal-plan';
@@ -46,15 +47,27 @@ import {
 } from '../../db/preferences';
 import {
   listShoppingListItems,
-  mergeAddShoppingListItem,
+  mergeAddShoppingListItems,
   subtractIngredientsFromShoppingList,
-  collapseShoppingDuplicates,
   toShoppingListItemDto,
 } from '../../db/shopping-list';
+import { keyOfRow, normalizeIngredientLine } from '../../db/ingredient-identity';
+import {
+  addPlanShortagesToShoppingList,
+  shoppingCountFields,
+  shoppingHygiene,
+  shoppingSnapshot,
+  skippedSummary,
+  SHOPPING_COUNT_NOTE,
+  type ShoppingItem,
+  type ShoppingHygiene,
+} from '../../db/plan-shopping';
+
+export { skippedSummary };
 import {
   canonicalIngredientKey,
-  vagueIngredient,
-  splitVagueName,
+  canonicalUnit,
+  unitKind,
   convertQty,
   normalizeToolQuantity,
   normalizeToolUnit,
@@ -80,7 +93,7 @@ import {
 import { normalizeName } from './names';
 import { PLAN_MEALS_MAX_ENTRIES } from './definitions';
 import { foldPlanSlots, mainDishOfFoldedName } from './normalize-args';
-import { findSameDishRecipe } from '../../db/dish-keys';
+import { dishKeySet, findSameDishRecipe } from '../../db/dish-keys';
 import {
   classifyCookStatus,
   conditionalSeasonings,
@@ -185,40 +198,6 @@ const PLAN_MEALS_MAX = PLAN_MEALS_MAX_ENTRIES;
 /** Serving size stated on planned recipes when preferences do not say. */
 const DEFAULT_SERVINGS = 2;
 
-type ShoppingItem = { name: string; quantity: number; unit: string; canonical_en?: string; amount_note?: string };
-type ShoppingHygiene = {
-  items: ShoppingItem[];
-  skipped: Array<{ name: string; reason: 'tap_water' }>;
-  converted: Array<{ from: string; to: string }>;
-};
-
-/** Drop tap water and turn cooked rice / staples into the raw item to buy. */
-function shoppingHygiene(input: ShoppingItem[]): ShoppingHygiene {
-  const out: ShoppingHygiene = { items: [], skipped: [], converted: [] };
-  for (const item of input) {
-    if (isTapWater(item.name)) {
-      out.skipped.push({ name: item.name, reason: 'tap_water' });
-      continue;
-    }
-    // Vague items carry no number: nothing to convert or round.
-    if (item.amount_note) {
-      out.items.push(item);
-      continue;
-    }
-    const raw = cookedToRawItem(item.name, item.quantity, item.unit);
-    if (raw) {
-      out.converted.push({
-        from: `${item.name} ${item.quantity} ${item.unit}`,
-        to: `${raw.name} ${raw.quantity} ${raw.unit}`,
-      });
-      out.items.push(item.canonical_en ? { ...raw, canonical_en: item.canonical_en } : raw);
-    } else {
-      out.items.push(item);
-    }
-  }
-  return out;
-}
-
 function shortagesToShoppingDetailed(
   shortages: MealConfirmShortage[],
   hints?: Map<string, string>,
@@ -250,76 +229,6 @@ export function shortagesToShoppingItems(
   return shortagesToShoppingDetailed(shortages).items;
 }
 
-const SKIP_REASON_TEXT: Record<string, string> = {
-  already_on_list: 'already on the shopping list',
-  covered_by_pantry: 'covered by the pantry',
-  tap_water: 'tap water is not shopped for',
-  no_linked_recipe: 'meal has no saved recipe, so its ingredients could not be checked',
-  recipe_has_no_ingredients: 'recipe has no ingredients, so nothing could be checked',
-};
-
-/** Plain-English account of what was added and what was skipped (and why) for the model. */
-export function skippedSummary(
-  added: number,
-  skipped: Array<{ name: string; reason: string }>,
-): string {
-  const byReason = new Map<string, string[]>();
-  for (const s of skipped) byReason.set(s.reason, [...(byReason.get(s.reason) ?? []), s.name]);
-  const parts = [...byReason].map(
-    ([reason, names]) => `${names.join(', ')}: ${SKIP_REASON_TEXT[reason] ?? reason}`,
-  );
-  const onlyOnList = skipped.length > 0 && skipped.every((s) => s.reason === 'already_on_list');
-  return [
-    `${added} item(s) added.`,
-    parts.length ? `Skipped — ${parts.join('; ')}.` : 'Nothing skipped.',
-    added === 0 && !onlyOnList
-      ? 'Do NOT say everything is already on the list; state the real reasons above.'
-      : added === 0
-        ? 'Everything needed is already on the list.'
-        : '',
-  ]
-    .filter(Boolean)
-    .join(' ');
-}
-
-
-type ShoppingSnapshot = { total: number; unchecked: number; checked: number };
-
-/** Real row counts of the user's shopping list (checked + unchecked). */
-async function shoppingSnapshot(db: D1Database, userId: string): Promise<ShoppingSnapshot> {
-  const rows = await listShoppingListItems(db, userId);
-  const checked = rows.filter((r) => r.checked !== 0).length;
-  return { total: rows.length, unchecked: rows.length - checked, checked };
-}
-
-const SHOPPING_COUNT_NOTE =
-  'State counts only from addedCount / newRows / mergedCount / totalCount in this result. addedCount = lines touched = newRows (new lines) + mergedCount (quantities merged into lines already on the list). totalCount = real number of lines on the list after this call (= previousCount + newRows); uncheckedCount + checkedCount = totalCount. Never compute your own totals.';
-
-/** Count fields derived from the DB before/after a shopping write (never from the model). */
-async function shoppingCountFields(
-  db: D1Database,
-  userId: string,
-  before: ShoppingSnapshot,
-  touched: number,
-  mergedIntoExisting: number,
-) {
-  const after = await shoppingSnapshot(db, userId);
-  return {
-    addedCount: touched,
-    newRows: touched - mergedIntoExisting,
-    mergedCount: mergedIntoExisting,
-    previousCount: before.total,
-    totalCount: after.total,
-    uncheckedCount: after.unchecked,
-    checkedCount: after.checked,
-  };
-}
-
-/**
- * Shortage-only shopping fill for a date range: the same week calculation the
- * calendar shows (needed minus on-hand, unit- and name-aware), minus what is
- * already on the unchecked shopping list, so repeating it never double-adds.
- */
 async function executeAddMealPlanShortages(
   db: D1Database,
   userId: string,
@@ -335,62 +244,14 @@ async function executeAddMealPlanShortages(
       }),
     };
   }
-  const week = await computeWeekAvailability(db, userId, from, to);
-  const hygiene = shortagesToShoppingDetailed(week.weekShortages, hints);
-  const wanted = hygiene.items;
-  const existing = (await listShoppingListItems(db, userId)).filter(
-    (r) => r.checked === 0,
+  const { created, skipped, mergedCount, hygiene, vagueReplaced, counts } = await addPlanShortagesToShoppingList(
+    db,
+    userId,
+    from,
+    to,
+    hints,
   );
-
-  const before = await shoppingSnapshot(db, userId);
-  const created = [];
-  const skipped: Array<{ name: string; reason: string; meal_name?: string }> = [];
-  let mergedCount = 0;
-  const vagueReplaced: Array<{ name: string; note: string; quantity: number; unit: string }> = [];
-  for (const item of wanted) {
-    const key = canonicalIngredientKey(item.name, item.canonical_en);
-    let already = 0;
-    for (const row of existing) {
-      if (canonicalIngredientKey(row.name) !== key) continue;
-      const qty = Number(row.quantity ?? 0) || 0;
-      const conv =
-        normalizeUnitKey(row.unit) === normalizeUnitKey(item.unit)
-          ? qty
-          : convertQty(qty, row.unit, item.unit, item.name);
-      if (conv != null) already += conv;
-    }
-    const remaining = Math.round((item.quantity - already) * 1000) / 1000;
-    if (remaining <= 1e-6) {
-      skipped.push({ name: item.name, reason: 'already_on_list' });
-      continue;
-    }
-    const toAdd = roundKitchenQuantity(remaining, item.unit, 'up');
-    const { item: row, merged, alreadyOnList: onList, replacedVague } = await mergeAddShoppingListItem(db, userId, {
-      ...item,
-      quantity: toAdd,
-    });
-    for (const v of replacedVague ?? []) {
-      vagueReplaced.push({ name: v.name, note: v.note, quantity: Number(row.quantity ?? 0) || 0, unit: row.unit ?? '' });
-    }
-    if (onList) {
-      skipped.push({ name: item.name, reason: 'already_on_list' });
-      continue;
-    }
-    if (merged) mergedCount += 1;
-    created.push(toShoppingListItemDto(row));
-  }
-
-  // Everything not added is reported with a reason, so a reply can never claim
-  // "all already on your list" for items the pantry covers or that could not be computed.
-  for (const name of week.coveredByPantry) skipped.push({ name, reason: 'covered_by_pantry' });
-  for (const name of new Set([...week.tapWater, ...hygiene.skipped.map((s) => s.name)])) {
-    skipped.push({ name, reason: 'tap_water' });
-  }
-  for (const m of week.unresolvedMeals) {
-    skipped.push({ name: m.meal_name, reason: m.reason, meal_name: m.meal_name });
-  }
   const cardType = TOOL_CARD_TYPES.addMealPlanShortagesToShoppingList!;
-  const counts = await shoppingCountFields(db, userId, before, created.length, mergedCount);
   const totalCount = counts.totalCount;
   return {
     content: JSON.stringify({
@@ -412,6 +273,9 @@ async function executeAddMealPlanShortages(
     cardData: { items: created, itemsAdded: created.length, newRows: counts.newRows, mergedCount, previousCount: counts.previousCount, totalCount },
   };
 }
+
+/** Per-turn context of the chat (reply language), passed by the agent loop. */
+export type ToolExecContext = { language?: string };
 
 export type ToolExecResult = {
   content: string;
@@ -449,19 +313,18 @@ function itemListFromArgs(args: Record<string, unknown>, forShopping = false): L
     const canonical = asString(obj.canonical_en).trim();
     const hint = canonical ? { canonical_en: canonical } : {};
     // "pepper, a pinch" on a shopping/pantry line: one unit to buy, never an invented amount.
-    const vague = vagueIngredient(obj);
-    if (forShopping) {
-      const zeroNoUnit = obj.quantity === 0 && !asString(obj.unit).trim();
-      if (vague || zeroNoUnit) {
-        const note = vague?.note ?? 'to taste';
-        const base = splitVagueName(name)?.base || name;
-        out.push({ name: base, quantity: 0, unit: '', amount_note: note, ...hint });
-        continue;
-      }
-    }
-    if (vague) {
-      // Keep the note on the name ("soy sauce (to taste)") so the list explains the 1 pcs.
-      out.push({ name: vague.name, quantity: 1, unit: 'pcs', ...hint });
+    const line = normalizeIngredientLine(
+      { name, quantity: obj.quantity as number, unit: asString(obj.unit), amount_note: asString(obj.amount_note) },
+      { zeroIsVague: forShopping },
+    );
+    if (line.amount_note) {
+      // Shopping keeps the vague line number-less; the pantry has no note column, so it gets a
+      // clean name with the 1 pcs convention.
+      out.push(
+        forShopping
+          ? { name: line.name, quantity: 0, unit: '', amount_note: line.amount_note, ...hint }
+          : { name: line.name, quantity: 1, unit: 'pcs', ...hint },
+      );
       continue;
     }
     const quantity = asNumber(obj.quantity, 1);
@@ -671,13 +534,18 @@ export function ingredientInputsFromArgs(
     const name = asString(obj.name).trim();
     if (!name) continue;
     // Vague amounts ("少許", "to taste") are saved as such: no number, no unit conversion.
-    const vague = vagueIngredient(obj);
-    if (vague) {
+    const line = normalizeIngredientLine({
+      name,
+      quantity: obj.quantity as number,
+      unit: asString(obj.unit),
+      amount_note: asString(obj.amount_note),
+    });
+    if (line.amount_note) {
       out.push({
-        name: vague.name,
+        name: line.name,
         quantity: 0,
         unit: '',
-        amount_note: vague.note,
+        amount_note: line.amount_note,
         ...(typeof obj.ingredient_id === 'string' ? { ingredient_id: obj.ingredient_id } : {}),
       });
       continue;
@@ -735,6 +603,7 @@ async function suggestMealsFromPantry(
   ]);
   /** Prefer available stock (after soft reserve), keyed by name with units. */
   const stockByName = buildStockByName(soft);
+  const pantryHasStock = soft.some((p) => p.available > 0);
   const defineUnitActions = new Map<string, DefineUnitAction>();
 
   const recipes = await listRecipes(db, userId);
@@ -754,7 +623,7 @@ async function suggestMealsFromPantry(
   const scored: Array<{
     recipe: ReturnType<typeof toRecipeDto>;
     score: number;
-    matchScore: number;
+    matchScore: number | null;
     matched: string[];
     missing: string[];
     missingMains: string[];
@@ -822,9 +691,10 @@ async function suggestMealsFromPantry(
       matched.length +
       (cookable ? 100 : 0) +
       (cookStatus === 'conditionally_cookable' ? 50 : 0);
+    // null (UI hides it) when nothing can be scored: empty pantry or a recipe without ingredients.
     const matchScore =
-      ingredients.length === 0
-        ? 0
+      ingredients.length === 0 || !pantryHasStock
+        ? null
         : Math.round((matched.length / ingredients.length) * 100);
     if (matched.length === 0 && !cookable) {
       if (
@@ -854,6 +724,9 @@ async function suggestMealsFromPantry(
     meal_name: s.recipe.meal_name,
     score: s.score,
     matchScore: s.matchScore,
+    // Saved recipe data verbatim from the DB: show these ingredients/steps exactly.
+    ingredients: s.recipe.ingredients,
+    instructions: s.recipe.instructions,
     matchedIngredients: s.matched,
     missingIngredients: s.missing,
     missingMains: s.missingMains,
@@ -871,7 +744,9 @@ async function suggestMealsFromPantry(
         id: g.recipe.id,
         meal_name: g.recipe.meal_name,
         score: 0,
-        matchScore: 0,
+        matchScore: null as number | null,
+        ingredients: g.recipe.ingredients,
+        instructions: g.recipe.instructions,
         matchedIngredients: [] as string[],
         missingIngredients: g.missing,
         missingMains: missingMains(g.missing),
@@ -961,10 +836,33 @@ async function existingNamesInSlots(
   return ledger;
 }
 
+/**
+ * A recipe edit keeps the unit the recipe was saved with: the model re-sending "1 tbsp oil" as
+ * "15 ml" (volume <-> volume only) is converted back, so tbsp stays tbsp everywhere.
+ */
+export function keepSavedVolumeUnits(
+  next: RecipeIngredientInput[],
+  saved: Array<{ name: string; unit: string | null }>,
+): RecipeIngredientInput[] {
+  return next.map((ing) => {
+    if (!ing.unit || ing.amount_note || unitKind(ing.unit) !== 'volume') return ing;
+    const key = canonicalIngredientKey(ing.name);
+    const old = saved.find((r) => canonicalIngredientKey(r.name) === key);
+    const oldUnit = canonicalUnit(old?.unit);
+    if (!oldUnit || unitKind(oldUnit) !== 'volume' || oldUnit === canonicalUnit(ing.unit)) return ing;
+    const back = convertQty(ing.quantity, ing.unit, oldUnit, ing.name);
+    if (back == null) return ing;
+    return { ...ing, quantity: roundKitchenQuantity(back, oldUnit, 'nearest'), unit: oldUnit };
+  });
+}
+
+const CJK_NAME_RE = /[㐀-䶿一-鿿豈-﫿]/;
+
 async function executePlanMeals(
   db: D1Database,
   userId: string,
   args: Record<string, unknown>,
+  ctx?: ToolExecContext,
 ): Promise<ToolExecResult> {
   const rawIn = Array.isArray(args.meals) ? args.meals : [];
   // Normally folded before the approval card; fold again for direct callers (idempotent).
@@ -988,6 +886,35 @@ async function executePlanMeals(
   const existingInSlot = await existingNamesInSlots(db, userId, slice);
   const replaceRows = mode === 'replace' ? await plannedRowsInSlots(db, userId, slice) : new Map<string, SlotRow[]>();
   const clearedSlots = new Set<string>();
+  // Same dish twice in one plan range: skipped unless the user asked for repeats.
+  const allowRepeat = args.allow_repeat === true;
+  const skippedDuplicates: Array<{ serving_date: string; meal_type: string; meal_name: string; duplicate_of: string }> = [];
+  const seenDishes: Array<{ keys: Set<string>; name: string }> = [];
+  if (!allowRepeat && slice.length > 0) {
+    const dates = slice
+      .map((e) => (e && typeof e === 'object' ? asString((e as Record<string, unknown>).serving_date).trim() : ''))
+      .filter(Boolean)
+      .sort();
+    if (dates.length > 0) {
+      // Dedupe span = min(new dates, replaced dates) .. max(...). A REPLAN (some slot overlaps
+      // existing planned meals) whose dates shift by a day (EN plan, then a ZH plan "starting
+      // today") must also see the rest of the old plan that stays on the calendar just outside
+      // the new slots, so it is widened by 6 days. A plain add never widens.
+      const replacedDates = [...replaceRows.values()].flat().map((r) => r.serving_date);
+      const all = [...dates, ...replacedDates].sort();
+      const pad = replacedDates.length > 0 ? 6 : 0;
+      const span = await listMealPlans(db, userId, undefined, {
+        from: addDaysYmd(all[0]!, -pad),
+        to: addDaysYmd(all[all.length - 1]!, pad),
+      });
+      for (const row of span) {
+        if (row.status !== 'PLANNED' && row.status !== 'PENDING_CONFIRM') continue;
+        if (replaceRows.has(`${row.serving_date}|${row.meal_type}`)) continue; // being replaced
+        const keys = dishKeySet(row.meal_name);
+        if (keys.size > 0) seenDishes.push({ keys, name: row.meal_name });
+      }
+    }
+  }
   // canonical_en the model gave per ingredient name, reused for the merged shopping step.
   const canonicalHints = new Map<string, string>();
   for (const e of slice) {
@@ -1001,7 +928,7 @@ async function executePlanMeals(
     }
   }
   const replaced: Array<{ serving_date: string; meal_type: string; meal_name: string }> = [];
-  const replacedIngredients: Array<{ name: string; quantity: number; unit: string | null }> = [];
+  const replacedIngredients: Array<{ name: string; quantity: number; unit: string | null; canonical_key?: string | null }> = [];
   const alreadyPlanned: Array<{ serving_date: string; meal_type: string; meal_name: string }> = [];
   const normName = normalizeRecipeName;
   let servings: number | null = null;
@@ -1055,6 +982,16 @@ async function executePlanMeals(
       alreadyPlanned.push({ serving_date: servingDate, meal_type: mealType, meal_name: mealName });
       continue;
     }
+    if (!allowRepeat) {
+      const keys = dishKeySet(mealName);
+      if (keys.size > 0) {
+        const dup = seenDishes.find((d) => d.keys.size === keys.size && [...keys].every((k) => d.keys.has(k)));
+        if (dup) {
+          skippedDuplicates.push({ serving_date: servingDate, meal_type: mealType, meal_name: mealName, duplicate_of: dup.name });
+          continue;
+        }
+      }
+    }
     if (!recipeId) {
       // Link by name so the calendar can check the pantry for this meal.
       const linked = await resolvePlanRecipe(
@@ -1085,6 +1022,13 @@ async function executePlanMeals(
         const sameDish = findSameDishRecipe(recipesCache.rows ?? [], mealName);
         if (sameDish) recipeId = sameDish.id;
       }
+    }
+    if (!recipeId && ctx?.language === 'en' && CJK_NAME_RE.test(mealName)) {
+      errors.push({
+        index: i,
+        error: `NEW dish names must be in English in an English conversation ("${mealName}" has Chinese characters). Call planMeals again with an English meal_name (saved recipes may keep their own names).`,
+      });
+      continue;
     }
     if (recipeId) {
       if (!createdRecipeIds.has(recipeId)) linkedIds.add(recipeId);
@@ -1137,7 +1081,7 @@ async function executePlanMeals(
             );
             if (oldRecipe) {
               for (const r of await listRecipeIngredientRows(db, oldRecipe.id)) {
-                replacedIngredients.push({ name: r.name, quantity: Number(r.quantity ?? 0) || 0, unit: r.unit });
+                replacedIngredients.push({ name: r.name, quantity: Number(r.quantity ?? 0) || 0, unit: r.unit, canonical_key: keyOfRow(r) });
               }
             }
           } catch {
@@ -1155,6 +1099,8 @@ async function executePlanMeals(
         meal_name: mealName,
       });
       created.push(toMealPlanDto(row));
+      const createdKeys = dishKeySet(mealName);
+      if (createdKeys.size > 0) seenDishes.push({ keys: createdKeys, name: mealName });
     } catch (e) {
       errors.push({
         index: i,
@@ -1254,6 +1200,12 @@ async function executePlanMeals(
       existingInSlot,
       alreadyPlanned,
       alreadyPlannedCount: alreadyPlanned.length,
+      ...(skippedDuplicates.length > 0
+        ? {
+            skippedDuplicates,
+            skippedDuplicatesNote: `${skippedDuplicates.length} dish(es) were NOT scheduled because the same dish is already planned in this range (${skippedDuplicates.map((d) => `${d.meal_name} on ${d.serving_date} = ${d.duplicate_of}`).join('; ')}). Tell the user, and offer to plan a different dish for those slots (call planMeals again with another dish) — or repeat the dish only if the user asks for it (allow_repeat true).`,
+          }
+        : {}),
       savedBySlot: perSlot,
       ...(mergedNotes.length > 0
         ? {
@@ -1262,9 +1214,9 @@ async function executePlanMeals(
               'Sides (rice, small dishes) were merged into the main dish of their slot so each meal slot has one calendar entry. Tell the user in one short sentence; use the merged names.',
           }
         : {}),
-      ...(errors.length > 0 || created.length + alreadyPlanned.length < raw.length
+      ...(errors.length > 0 || created.length + alreadyPlanned.length + skippedDuplicates.length < raw.length
         ? {
-            notSaved: raw.length - created.length - alreadyPlanned.length,
+            notSaved: raw.length - created.length - alreadyPlanned.length - skippedDuplicates.length,
             warning:
               'Not every requested meal was saved. Tell the user exactly which entries failed (see errors / truncated) — do not say everything was scheduled.',
           }
@@ -1311,6 +1263,7 @@ async function executeToolRaw(
   userId: string,
   name: string,
   args: Record<string, unknown>,
+  ctx?: ToolExecContext,
 ): Promise<ToolExecResult> {
   switch (name) {
     case 'listPantry': {
@@ -1420,7 +1373,7 @@ async function executeToolRaw(
       };
     }
     case 'planMeals':
-      return executePlanMeals(db, userId, args);
+      return executePlanMeals(db, userId, args, ctx);
     case 'addMealPlanShortagesToShoppingList':
       return executeAddMealPlanShortages(db, userId, args);
     case 'addPantryItems': {
@@ -1452,12 +1405,9 @@ async function executeToolRaw(
       const alreadyOnList: string[] = [];
       const vagueReplaced: Array<{ name: string; note: string; quantity: number; unit: string }> = [];
       let mergedCount = 0;
-      for (const item of items) {
-        const { item: row, merged, alreadyOnList: already, replacedVague } = await mergeAddShoppingListItem(
-          db,
-          userId,
-          item,
-        );
+      // One read, in-memory merge by canonical key, ONE db.batch (parallel-safe, atomic).
+      const results = await mergeAddShoppingListItems(db, userId, items);
+      for (const { item: row, merged, alreadyOnList: already, replacedVague } of results) {
         for (const v of replacedVague ?? []) {
           vagueReplaced.push({ name: v.name, note: v.note, quantity: Number(row.quantity ?? 0) || 0, unit: row.unit ?? '' });
         }
@@ -1496,7 +1446,7 @@ async function executeToolRaw(
       };
     }
     case 'getShoppingList': {
-      await collapseShoppingDuplicates(db, userId);
+      // Reads never write: duplicates are folded after write batches only.
       const rows = await listShoppingListItems(db, userId);
       const items = rows.map((r) => {
         const d = toShoppingListItemDto(r);
@@ -1567,7 +1517,10 @@ async function executeToolRaw(
           : asString(args.instructions);
       }
       if (args.ingredients !== undefined) {
-        patch.ingredients = ingredientInputsFromArgs(args);
+        patch.ingredients = keepSavedVolumeUnits(
+          ingredientInputsFromArgs(args),
+          await listRecipeIngredientRows(db, recipeId),
+        );
       }
       const recipe = await updateRecipe(db, userId, recipeId, patch);
       if (!recipe) {
@@ -1707,8 +1660,9 @@ export async function executeTool(
   userId: string,
   name: string,
   args: Record<string, unknown>,
+  ctx?: ToolExecContext,
 ): Promise<ToolExecResult> {
-  const result = await executeToolRaw(db, userId, name, args);
+  const result = await executeToolRaw(db, userId, name, args, ctx);
   let content = result.content;
   try {
     content = JSON.stringify(roundQuantitiesForDisplay(JSON.parse(result.content)));

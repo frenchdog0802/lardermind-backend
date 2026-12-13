@@ -1,5 +1,6 @@
 import { nowUnixSeconds } from '../lib/time';
-import { canonicalUnit, namesMatch, standardConvert } from './units';
+import { canonicalIngredientKey, canonicalUnit, standardConvert } from './units';
+import { keyOfRow } from './ingredient-identity';
 import { selectInChunks } from './sql-utils';
 
 export type PantryItemRow = {
@@ -12,6 +13,8 @@ export type PantryItemRow = {
   ingredient_id: string | null;
   created_at: number | null;
   updated_at: number | null;
+  /** Cross-language identity stored on write (migration 0018); legacy rows fall back to the name. */
+  canonical_key?: string | null;
 };
 
 export type PantryItemDto = {
@@ -70,7 +73,7 @@ export async function listPantryItems(
 ): Promise<PantryItemRow[]> {
   const result = await db
     .prepare(
-      `SELECT * FROM pantry_items WHERE user_id = ? ORDER BY created_at ASC`,
+      `SELECT * FROM pantry_items WHERE user_id = ? ORDER BY created_at ASC, id ASC`,
     )
     .bind(userId)
     .all<PantryItemRow>();
@@ -85,8 +88,8 @@ export function insertPantryStatement(
   return db
     .prepare(
       `INSERT INTO pantry_items
-        (id, user_id, name, quantity, unit, notes, ingredient_id, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        (id, user_id, name, quantity, unit, notes, ingredient_id, created_at, updated_at, canonical_key)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .bind(
       row.id,
@@ -98,6 +101,7 @@ export function insertPantryStatement(
       row.ingredient_id,
       row.created_at,
       row.updated_at,
+      row.canonical_key ?? canonicalIngredientKey(row.name),
     );
 }
 
@@ -200,7 +204,8 @@ export async function findPantryByNameLoose(
   const exact = await findByNameCi(db, userId, name);
   if (exact) return exact;
   const rows = await listPantryItems(db, userId);
-  return rows.find((r) => namesMatch(r.name, name)) ?? null;
+  const key = canonicalIngredientKey(name);
+  return rows.find((r) => key !== '' && keyOfRow(r) === key) ?? null;
 }
 
 export async function createPantryItem(
@@ -213,8 +218,8 @@ export async function createPantryItem(
   await db
     .prepare(
       `INSERT INTO pantry_items
-        (id, user_id, name, quantity, unit, notes, ingredient_id, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        (id, user_id, name, quantity, unit, notes, ingredient_id, created_at, updated_at, canonical_key)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .bind(
       id,
@@ -226,6 +231,7 @@ export async function createPantryItem(
       input.ingredient_id ?? null,
       now,
       now,
+      canonicalIngredientKey(input.name),
     )
     .run();
 
@@ -267,6 +273,13 @@ export async function updatePantryItem(
     )
     .bind(name, quantity, unit, notes, ingredientId, now, id, userId)
     .run();
+  // Identity follows the name: only a rename changes the canonical key.
+  if (patch.name !== undefined) {
+    await db
+      .prepare(`UPDATE pantry_items SET canonical_key = ? WHERE id = ? AND user_id = ?`)
+      .bind(canonicalIngredientKey(name), id, userId)
+      .run();
+  }
 
   return getPantryItem(db, userId, id);
 }
@@ -315,10 +328,11 @@ export async function mergeAddPantryItem(
 ): Promise<{ item: PantryItemRow; merged: boolean }> {
   // Exact CI name first, then the same ingredient in another language/spelling
   // ("雞蛋" ~ "Eggs") when the units are compatible (never merge 2 pcs into 500 g).
+  const inputKey = canonicalIngredientKey(input.name);
   const existing =
     (await findByNameCi(db, userId, input.name)) ??
     (await listPantryItems(db, userId)).find(
-      (r) => namesMatch(r.name, input.name) && unitsCompatible(r.unit, input.unit),
+      (r) => inputKey !== '' && keyOfRow(r) === inputKey && unitsCompatible(r.unit, input.unit),
     ) ??
     null;
   if (!existing) {

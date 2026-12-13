@@ -1,5 +1,6 @@
 import { findPantryByNameLoose, getPantryItem } from '../../db/pantry';
-import { normalizeToolQuantity, normalizeToolUnit, splitVagueName, vagueIngredient } from '../../db/units';
+import { normalizeToolQuantity, normalizeToolUnit } from '../../db/units';
+import { normalizeIngredientLine } from '../../db/ingredient-identity';
 
 type ToolCallLike = { name: string; arguments: Record<string, unknown> };
 
@@ -122,15 +123,24 @@ export function foldPlanSlots(entries: unknown[]): { entries: unknown[]; merged:
   return { entries: entries.map((e, i) => replace.get(i) ?? e).filter((_, i) => !drop.has(i)), merged };
 }
 
+function lineInput(o: Record<string, unknown>) {
+  return {
+    name: typeof o.name === 'string' ? o.name : '',
+    quantity: o.quantity as number | string | undefined,
+    unit: typeof o.unit === 'string' ? o.unit : undefined,
+    amount_note: typeof o.amount_note === 'string' ? o.amount_note : undefined,
+  };
+}
+
 /** Vague amounts stay vague (quantity 0, unit '', note kept); the number is dropped. */
 function normalizeVagueIngredients(raw: unknown): { ingredients?: unknown[] } {
   if (!Array.isArray(raw)) return {};
   return {
     ingredients: raw.map((r) => {
       const ing = asRecord(r);
-      const vague = ing ? vagueIngredient(ing) : null;
-      return ing && vague
-        ? { ...ing, name: vague.name, quantity: 0, unit: '', amount_note: vague.note }
+      const line = ing ? normalizeIngredientLine(lineInput(ing)) : null;
+      return ing && line?.amount_note
+        ? { ...ing, name: line.name, quantity: 0, unit: '', amount_note: line.amount_note }
         : r;
     }),
   };
@@ -181,15 +191,13 @@ export async function normalizeToolCallArgs<T extends ToolCallLike>(
           const name = typeof item.name === 'string' ? item.name : '';
           // Shopping keeps vague items number-less (clean name + amount_note); the pantry has no
           // place for a note, so it keeps the 1 pcs convention.
-          const vague = vagueIngredient(item);
-          const zeroNoUnit =
-            call.name === 'addItemsToShoppingList' &&
-            item.quantity === 0 &&
-            !(typeof item.unit === 'string' && item.unit.trim());
-          if (vague || zeroNoUnit) {
+          const line = normalizeIngredientLine(lineInput(item), {
+            zeroIsVague: call.name === 'addItemsToShoppingList',
+          });
+          if (line.amount_note) {
             return call.name === 'addItemsToShoppingList'
-              ? { ...item, name: splitVagueName(name)?.base || name, quantity: 0, unit: '', amount_note: vague?.note ?? 'to taste' }
-              : { ...item, quantity: 1, unit: 'pcs' };
+              ? { ...item, name: line.name, quantity: 0, unit: '', amount_note: line.amount_note }
+              : { ...item, name: line.name, quantity: 1, unit: 'pcs' };
           }
           return {
             ...item,
@@ -254,9 +262,9 @@ export async function normalizeToolCallArgs<T extends ToolCallLike>(
             const ing = asRecord(raw);
             if (!ing) return raw;
             // Vague amounts stay vague: the card and the save show "黑胡椒（少許）", no number.
-            const vague = vagueIngredient(ing);
-            if (vague) {
-              return { ...ing, name: vague.name, quantity: 0, unit: '', amount_note: vague.note };
+            const line = normalizeIngredientLine(lineInput(ing));
+            if (line.amount_note) {
+              return { ...ing, name: line.name, quantity: 0, unit: '', amount_note: line.amount_note };
             }
             return {
               ...ing,

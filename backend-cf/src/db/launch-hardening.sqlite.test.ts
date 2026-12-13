@@ -63,12 +63,19 @@ describe('real SQL: recipes', () => {
 
   it('a failing ingredient insert rolls the whole create back', async () => {
     const { db, sqlite } = setup();
+    // The second ingredient insert aborts: the recipe row must roll back with it.
+    sqlite.exec(
+      `CREATE TRIGGER boom BEFORE INSERT ON recipe_ingredients WHEN NEW.name = 'boom'
+       BEGIN SELECT RAISE(ABORT, 'boom'); END`,
+    );
     await expect(
       createRecipe(db, U, {
         meal_name: 'Broken',
         instructions: [],
-        // quantity NaN stringifies fine; force a NOT NULL violation via a null name.
-        ingredients: [{ name: null as unknown as string, quantity: 1, unit: 'g' }],
+        ingredients: [
+          { name: 'ok', quantity: 1, unit: 'g' },
+          { name: 'boom', quantity: 1, unit: 'g' },
+        ],
       }),
     ).rejects.toThrow();
     expect(sqlite.prepare('SELECT COUNT(*) AS n FROM recipes').get()).toEqual({ n: 0 });

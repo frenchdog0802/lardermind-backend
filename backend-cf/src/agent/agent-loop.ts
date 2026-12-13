@@ -147,6 +147,7 @@ export type ExecuteToolFn = (
   userId: string,
   name: string,
   args: Record<string, unknown>,
+  ctx?: { language?: ChatLanguage },
 ) => Promise<ToolExecResult>;
 
 type AgentDeps = {
@@ -201,6 +202,10 @@ function pendingToMessages(
     }
     return msg;
   });
+}
+
+function bindLanguage(execute: ExecuteToolFn, language: ChatLanguage): ExecuteToolFn {
+  return (db, userId, name, args, ctx) => execute(db, userId, name, args, { language, ...ctx });
 }
 
 async function appendToolResults(
@@ -537,7 +542,7 @@ async function runToolLoopInner(
         }),
       };
     }
-    return execute(database, uid, name, args);
+    return execute(database, uid, name, args, { language });
   };
 
   // Challenge turn: re-read the data ourselves before the model answers (see challenge.ts).
@@ -791,7 +796,7 @@ async function continueAfterApproval(
         }),
       };
     }
-    return execute(database, uid, name, args);
+    return execute(database, uid, name, args, { language });
   };
 
   messages.push({ role: 'user', content: CONTINUE_AFTER_APPROVAL_NUDGE });
@@ -1489,7 +1494,7 @@ export async function resumeAgentTurn(
         messages,
         toolCalls,
         cardEvents,
-        { execute },
+        { execute: bindLanguage(execute, pendingLanguage(pending, input.language)) },
       );
     } else {
       toolResults = await appendToolResults(
@@ -1498,7 +1503,7 @@ export async function resumeAgentTurn(
         messages,
         toolCalls,
         cardEvents,
-        { skipMutating: true, execute },
+        { skipMutating: true, execute: bindLanguage(execute, pendingLanguage(pending, input.language)) },
       );
       messages.push({
         role: 'user',

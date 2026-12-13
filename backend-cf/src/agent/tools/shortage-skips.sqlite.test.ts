@@ -66,16 +66,17 @@ describe('addMealPlanShortagesToShoppingList does not skip missing items', () =>
     expect(r.skipped).toEqual([]);
   });
 
-  it('list item in an unrelated unit does not cover the need (convertQty must not fake a match)', async () => {
+  it('list item in another unit covers the need only when convertible (count<->mass via piece weight)', async () => {
     const { db } = await setup();
     await createShoppingListItem(db, U, { name: 'Lemon', quantity: 200, unit: 'g' });
     await createShoppingListItem(db, U, { name: 'Spinach', quantity: 2, unit: 'pcs' });
     await createShoppingListItem(db, U, { name: 'Olive oil', quantity: 1, unit: 'pcs' });
     await plan(db);
     const r = await add(db);
-    // pcs vs g / tbsp vs pcs are not comparable: still need to add (no silent skip)
-    expect(names(r)).toEqual(['Broccoli', 'Lemon', 'Olive Oil', 'Spinach']);
-    expect(r.skipped).toEqual([]);
+    // Lemon 200 g covers the recipe's lemons via the per-piece weight (one rule with the
+    // shopping merge); spinach pcs and olive oil pcs have no known weight: still to add.
+    expect(names(r)).toEqual(['Broccoli', 'Olive Oil', 'Spinach']);
+    expect(r.skipped).toEqual([{ name: 'Lemon', reason: 'already_on_list' }]);
   });
 
   it('genuinely covered items are skipped with reason already_on_list', async () => {

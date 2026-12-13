@@ -63,7 +63,7 @@ describe('shopping list merges across languages', () => {
     expect(m.merged).toBe(true);
   });
 
-  it('merge-on-read collapses existing duplicates, persists, and is idempotent', async () => {
+  it('GET never writes; an explicit collapse folds existing duplicates, persists, and is idempotent', async () => {
     const h = setup();
     const { db } = h;
     await createShoppingListItem(db, U, { name: 'Eggs', quantity: 6, unit: 'pcs' });
@@ -84,6 +84,13 @@ describe('shopping list merges across languages', () => {
       ((await (await app.request('/api/shopping-list', { headers: { Authorization: `Bearer ${token}` } }, env)).json()) as {
         data: Array<{ name: string; quantity: number; unit: string; checked: boolean }>;
       }).data;
+    // r11: reads are read-only. Two GETs return the same rows and issue no UPDATE/DELETE.
+    const logStart = h.log.length;
+    const before = await get();
+    expect(await get()).toEqual(before);
+    expect(before).toHaveLength(9);
+    expect(h.log.slice(logStart).filter((q) => /^\s*(UPDATE|DELETE|INSERT)/i.test(q))).toEqual([]);
+    expect(await collapseShoppingDuplicates(db, U)).toBe(4);
     const first = await get();
     const one = (re: RegExp) => first.filter((r) => re.test(r.name) && !r.checked);
     expect(one(/egg|蛋/i)).toHaveLength(1);

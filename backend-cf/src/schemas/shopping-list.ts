@@ -70,12 +70,14 @@ export function normalizeShoppingCreate(
   const name = typeof nameRaw === 'string' ? nameRaw.trim() : '';
   if (!name) return { ok: false, message: 'Name is required' };
 
-  const quantity = parseQuantity(pickField(body, 'quantity'));
+  // A vague line ("a pinch") may omit the quantity: it is stored as 0 with the note.
+  const hasNote = !!pickLoose(body, 'amount_note');
+  const quantity = parseQuantity(pickField(body, 'quantity')) ?? (hasNote ? 0 : null);
   if (quantity === null) return { ok: false, message: 'Invalid quantity' };
 
   const unitRaw = pickField(body, 'unit');
   const unit =
-    typeof unitRaw === 'string' && unitRaw.trim() ? unitRaw.trim() : 'pcs';
+    typeof unitRaw === 'string' && unitRaw.trim() ? unitRaw.trim() : hasNote ? '' : 'pcs';
 
   const checked = parseChecked(pickField(body, 'checked'));
   const ingredientRaw = pickField(body, 'ingredient_id');
@@ -83,8 +85,23 @@ export function normalizeShoppingCreate(
   if (typeof ingredientRaw === 'string' && ingredientRaw.trim()) {
     value.ingredient_id = ingredientRaw.trim();
   }
+  // Optional identity / vague-amount hints (top level or inside `details`).
+  const note = pickLoose(body, 'amount_note');
+  if (note) value.amount_note = note;
+  const hint = pickLoose(body, 'canonical_en');
+  if (hint) value.canonical_en = hint;
   return { ok: true, value };
 }
+
+function pickLoose(body: ShoppingWriteBody, key: string): string | null {
+  const direct = (body as Record<string, unknown>)[key];
+  const raw = direct ?? asRecord(body.details)?.[key];
+  return typeof raw === 'string' && raw.trim() ? raw.trim() : null;
+}
+
+export const shoppingBatchBodySchema = z
+  .object({ items: z.array(shoppingWriteBodySchema).min(1).max(100) })
+  .passthrough();
 
 export function normalizeShoppingPatch(
   body: ShoppingWriteBody,

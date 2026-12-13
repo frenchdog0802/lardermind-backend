@@ -44,7 +44,7 @@ describe('planMeals replace / add mode', () => {
   it("mode 'add' keeps existing => 14 entries", async () => {
     const { db } = setup();
     await executeTool(db, U, 'planMeals', plan(en));
-    const r = await executeTool(db, U, 'planMeals', { ...plan(zh), mode: 'add' });
+    const r = await executeTool(db, U, 'planMeals', { ...plan(zh), mode: 'add', allow_repeat: true });
     expect(JSON.parse(r.content).replacedCount).toBe(0);
     expect(await listMealPlans(db, U)).toHaveLength(14);
   });
@@ -70,7 +70,7 @@ describe('planMeals replace / add mode', () => {
     expect(enCard!.argsSummary).toContain('Replaces 7 existing dinners on 12/12–12/18');
     const [zhCard] = await toPendingToolsWithContext(db, U, [call(plan(zh))], 'zh');
     expect(zhCard!.argsSummary).toContain('將取代 12/12–12/18 已排的 7 道晚餐');
-    const [addCard] = await toPendingToolsWithContext(db, U, [call({ ...plan(zh), mode: 'add' })], 'en');
+    const [addCard] = await toPendingToolsWithContext(db, U, [call({ ...plan(zh), mode: 'add', allow_repeat: true })], 'en');
     expect(addCard!.argsSummary).not.toContain('Replaces');
   });
 });

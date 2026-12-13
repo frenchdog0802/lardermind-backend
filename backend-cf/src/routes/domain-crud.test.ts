@@ -554,13 +554,14 @@ function createMockDb() {
             return { meta: { changes: 1 } };
           }
           if (sql.includes('INSERT INTO folders')) {
-            const [id, userId, name, icon, createdAt, updatedAt] = bound as [
+            const [id, userId, name, icon, createdAt, updatedAt, systemKey] = bound as [
               string,
               string,
               string,
               string,
               number,
               number,
+              string | null,
             ];
             store.folders.set(id, {
               id,
@@ -569,6 +570,7 @@ function createMockDb() {
               icon,
               created_at: createdAt,
               updated_at: updatedAt,
+              system_key: systemKey ?? null,
             });
             return { meta: { changes: 1 } };
           }

@@ -65,6 +65,7 @@ describe('planMeals auto-saves recipes', () => {
       ingredients: [],
     });
     const res = await executeTool(db, U, 'planMeals', {
+      allow_repeat: true,
       meals: [
         { meal_name: '  braised pork ', meal_type: 'dinner', serving_date: '2026-12-12' },
         {

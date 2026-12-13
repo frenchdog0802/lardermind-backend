@@ -29,6 +29,7 @@ describe('planMeals links every dish to a recipe (recipe_id on the plan row)', (
     const res = JSON.parse(
       (await executeTool(h.db, U, 'planMeals', {
         addShortagesToShoppingList: false,
+        allow_repeat: true,
         meals: [
           { meal_type: 'dinner', serving_date: d, meal_name: 'Beef Stew' }, // exact
           { meal_type: 'dinner', serving_date: '2026-12-15', meal_name: '  beef   STEW! ' }, // variant

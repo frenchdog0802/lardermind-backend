@@ -1,6 +1,6 @@
 import { nowUnixSeconds } from '../lib/time';
 import { ensureUncategorizedFolder } from './folder';
-import { splitVagueName, vagueIngredient } from './units';
+import { normalizeIngredientLine, readRowAmount } from './ingredient-identity';
 import { selectInChunks, type PageParams } from './sql-utils';
 
 export type RecipeRow = {
@@ -23,6 +23,9 @@ export type RecipeIngredientRow = {
   unit: string | null;
   ingredient_id: string | null;
   sort_order: number;
+  /** Vague amount ("少許"); such rows have quantity 0, unit '' and a CLEAN name. */
+  amount_note?: string | null;
+  canonical_key?: string | null;
 };
 
 export type RecipeIngredientDto = {
@@ -48,8 +51,10 @@ export type RecipeIngredientInput = {
   quantity: number;
   unit: string;
   ingredient_id?: string;
-  /** Vague amount ("少許", "to taste"). Clean `name` + note; stored internally as a name suffix. */
+  /** Vague amount ("少許", "to taste"). Clean `name` + note; stored in recipe_ingredients.amount_note. */
   amount_note?: string;
+  /** Optional english singular key from the model; stored as canonical_key. */
+  canonical_en?: string;
 };
 
 export type RecipeInput = {
@@ -85,25 +90,46 @@ export function stripServesLine(lines: string[]): string[] {
   return SERVES_LINE_RE.test((lines[0] ?? '').trim()) ? lines.slice(1) : lines;
 }
 
-export function instructionsToText(instructions: string | string[]): string {
-  const lines = Array.isArray(instructions)
-    ? instructions
-    : (instructions ?? '').split('\n');
-  const kept = stripServesLine(lines.map((s) => s.trim()).filter(Boolean));
-  return kept.join('\n');
+/** Splits "1. a 2. b 3. c" (one line) at each numbered marker; null when it is not that shape. */
+function splitInlineNumbered(line: string): string[] | null {
+  const markers = [...line.matchAll(/(?:^|\s)(\d{1,2})[.)、]\s*(?=\S)/g)];
+  if (markers.length < 2 || markers[0]!.index !== 0) return null;
+  // Must be numbered 1, 2, 3, ... in order (so "add 2. 5 cups" style prose is left alone).
+  if (!markers.every((m, i) => Number(m[1]) === i + 1)) return null;
+  const parts: string[] = [];
+  for (let i = 0; i < markers.length; i++) {
+    const start = markers[i]!.index! + markers[i]![0].length;
+    const end = i + 1 < markers.length ? markers[i + 1]!.index! : line.length;
+    const part = line.slice(start, end).trim();
+    if (part) parts.push(part);
+  }
+  return parts.length >= 2 ? parts : null;
 }
 
-export function instructionsFromText(raw: string): string[] {
-  if (!raw.trim()) return [];
-  return stripServesLine(raw.split('\n').map((s) => s.trim()).filter(Boolean));
+/**
+ * THE step normaliser. Accepts a string (\n, \r\n, or "1. a 2. b 3. c" on one line) or a
+ * string[] and returns clean step lines; the API response is always string[].
+ */
+export function instructionsFromText(raw: string | readonly string[]): string[] {
+  const lines = (Array.isArray(raw) ? [...raw] : String(raw ?? '').split(/\r\n|\r|\n/))
+    .flatMap((l) => String(l).split(/\r\n|\r|\n/))
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const out = lines.length === 1 ? (splitInlineNumbered(lines[0]!) ?? lines) : lines;
+  return stripServesLine(out);
+}
+
+export function instructionsToText(instructions: string | string[]): string {
+  return instructionsFromText(instructions ?? '').join('\n');
 }
 
 function toIngredientDto(row: RecipeIngredientRow): RecipeIngredientDto {
   const quantity = quantityFromRow(row.quantity);
-  const vague = quantity === 0 ? splitVagueName(row.name) : null;
+  // amount_note wins; a legacy "name（少許）" suffix is only a fallback for old rows.
+  const amount = readRowAmount(row);
   // Vague lines expose a CLEAN name + amount_note, quantity 0 and unit '' (never "name（少許）0").
-  const dto: RecipeIngredientDto = vague
-    ? { name: vague.base || row.name, quantity: 0, unit: '', amount_note: vague.note }
+  const dto: RecipeIngredientDto = amount.note
+    ? { name: amount.name, quantity: 0, unit: '', amount_note: amount.note }
     : { name: row.name, quantity, unit: row.unit ?? 'pcs' };
   if (row.ingredient_id) dto.ingredient_id = row.ingredient_id;
   return dto;
@@ -138,7 +164,7 @@ export async function listRecipeIngredientRows(
 ): Promise<RecipeIngredientRow[]> {
   const result = await db
     .prepare(
-      `SELECT * FROM recipe_ingredients WHERE recipe_id = ? ORDER BY sort_order ASC`,
+      `SELECT * FROM recipe_ingredients WHERE recipe_id = ? ORDER BY sort_order ASC, rowid ASC`,
     )
     .bind(recipeId)
     .all<RecipeIngredientRow>();
@@ -153,7 +179,7 @@ export async function listRecipes(
 ): Promise<RecipeRow[]> {
   const q = query?.trim();
   // Optional paging keeps a stable order via an id tie-breaker; unpaged SQL is unchanged.
-  const tail = page ? ' ORDER BY created_at ASC, id ASC LIMIT ? OFFSET ?' : ' ORDER BY created_at ASC';
+  const tail = page ? ' ORDER BY created_at ASC, id ASC LIMIT ? OFFSET ?' : ' ORDER BY created_at ASC, id ASC';
   const sql = q
     ? `SELECT * FROM recipes
        WHERE user_id = ? AND INSTR(LOWER(meal_name), LOWER(?)) > 0${tail}`
@@ -191,16 +217,18 @@ function buildIngredientRows(
   ingredients: RecipeIngredientInput[],
 ): RecipeIngredientRow[] {
   return ingredients.map((ing, i) => {
-    // Accept clean name + amount_note, or an old-style name with a "（少許）" suffix.
-    const vague = vagueIngredient(ing);
+    // Clean name + amount_note + canonical_key (accepts an old-style "（少許）" suffix on input).
+    const line = normalizeIngredientLine(ing, { defaultUnit: '' });
     return {
-    id: crypto.randomUUID(),
-    recipe_id: recipeId,
-    name: vague ? vague.name : ing.name,
-    quantity: vague ? '0' : String(ing.quantity),
-    unit: vague ? '' : ing.unit,
-    ingredient_id: ing.ingredient_id ?? null,
-    sort_order: i,
+      id: crypto.randomUUID(),
+      recipe_id: recipeId,
+      name: line.name,
+      quantity: String(line.quantity),
+      unit: line.unit,
+      ingredient_id: ing.ingredient_id ?? null,
+      sort_order: i,
+      amount_note: line.amount_note,
+      canonical_key: line.canonical_key,
     };
   });
 }
@@ -213,10 +241,20 @@ function insertIngredientStatements(
     db
       .prepare(
         `INSERT INTO recipe_ingredients
-          (id, recipe_id, name, quantity, unit, ingredient_id, sort_order)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          (id, recipe_id, name, quantity, unit, ingredient_id, sort_order, amount_note, canonical_key)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .bind(r.id, r.recipe_id, r.name, r.quantity, r.unit, r.ingredient_id, r.sort_order),
+      .bind(
+        r.id,
+        r.recipe_id,
+        r.name,
+        r.quantity,
+        r.unit,
+        r.ingredient_id,
+        r.sort_order,
+        r.amount_note ?? null,
+        r.canonical_key ?? null,
+      ),
   );
 }
 
@@ -229,7 +267,7 @@ export async function listIngredientRowsForRecipes(
     db,
     recipeIds,
     (ph) =>
-      `SELECT * FROM recipe_ingredients WHERE recipe_id IN (${ph}) ORDER BY sort_order ASC`,
+      `SELECT * FROM recipe_ingredients WHERE recipe_id IN (${ph}) ORDER BY sort_order ASC, rowid ASC`,
   );
   const grouped = new Map<string, RecipeIngredientRow[]>();
   for (const row of rows) {

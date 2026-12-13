@@ -14,7 +14,7 @@ import {
 import {
   assertBatchSize,
   mergeAddShoppingListItem,
-  collapseShoppingDuplicates,
+  mergeAddShoppingListItems,
   deleteShoppingListItem,
   getShoppingListItem,
   listShoppingListItems,
@@ -31,6 +31,7 @@ import {
   normalizeShoppingPatch,
   normalizeSyncItems,
   normalizeUnsyncIds,
+  shoppingBatchBodySchema,
   shoppingWriteBodySchema,
   syncToPantryBodySchema,
   unsyncBodySchema,
@@ -124,8 +125,7 @@ async function runIdempotent(
 shoppingListRoutes.get('/api/shopping-list', async (c) => {
   const userId = c.get('userId');
   const query = c.req.query('query');
-  // Merge-on-read: collapse cross-language duplicates (Eggs + 雞蛋) once, persistently.
-  await collapseShoppingDuplicates(c.env.DB, userId);
+  // Reads never write: duplicates are folded after write batches (and by the backfill).
   const rows = await listShoppingListItems(c.env.DB, userId, query);
   return c.json(ok(rows.map(toShoppingListItemDto)));
 });
@@ -141,6 +141,33 @@ shoppingListRoutes.post('/api/shopping-list', async (c) => {
     if (!input.ok) return { status: 400, body: fail(input.message, ErrorCodes.VALIDATION_ERROR) };
     const { item: row } = await mergeAddShoppingListItem(c.env.DB, userId, input.value);
     return { status: 201, body: ok(toShoppingListItemDto(row)) };
+  });
+});
+
+/**
+ * Add several items atomically (one read, in-memory merge by canonical key, ONE db.batch).
+ * Clients use this instead of N parallel POSTs. Body: { items: [{name, quantity, unit,
+ * amount_note?, canonical_en?}] }. Response: { items: dto[], alreadyOnList: string[] }.
+ */
+shoppingListRoutes.post('/api/shopping-list/batch', async (c) => {
+  const userId = c.get('userId');
+  return runIdempotent(c, 'POST /api/shopping-list/batch', async () => {
+    const parsed = await parseJsonBody(c, shoppingBatchBodySchema);
+    if (!parsed.ok) return { status: 400, body: fail(parsed.message, parsed.code) };
+    const inputs = [];
+    for (const raw of parsed.data.items) {
+      const input = normalizeShoppingCreate(raw);
+      if (!input.ok) return { status: 400, body: fail(input.message, ErrorCodes.VALIDATION_ERROR) };
+      inputs.push(input.value);
+    }
+    const results = await mergeAddShoppingListItems(c.env.DB, userId, inputs);
+    return {
+      status: 201,
+      body: ok({
+        items: results.map((r) => toShoppingListItemDto(r.item)),
+        alreadyOnList: results.filter((r) => r.alreadyOnList).map((r) => toShoppingListItemDto(r.item).name),
+      }),
+    };
   });
 });
 

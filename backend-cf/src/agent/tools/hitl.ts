@@ -1,6 +1,7 @@
 import type { ParsedToolCall } from '../../lib/llm-chat';
 import { DEFAULT_CHAT_LANGUAGE, t, type ChatLanguage } from '../language';
-import { roundDisplayQuantity, splitVagueName, vagueIngredient } from '../../db/units';
+import { roundDisplayQuantity } from '../../db/units';
+import { normalizeIngredientLine } from '../../db/ingredient-identity';
 import { getRecipeDto, stripServesLine, type RecipeDto } from '../../db/recipe';
 import { plannedRowsInSlots } from '../../db/meal-plan';
 
@@ -31,13 +32,19 @@ function itemNameLabel(item: unknown): string {
   return '';
 }
 
+function lineOf(obj: Record<string, unknown>) {
+  return normalizeIngredientLine({
+    name: typeof obj.name === 'string' ? obj.name : '',
+    quantity: obj.quantity as number | string | undefined,
+    unit: typeof obj.unit === 'string' ? obj.unit : undefined,
+    amount_note: typeof obj.amount_note === 'string' ? obj.amount_note : undefined,
+  });
+}
+
 /** "black pepper 少許": clean name + the note for vague lines (never a number); null otherwise. */
 function vagueLabel(obj: Record<string, unknown>): string | null {
-  const v = vagueIngredient(obj);
-  if (v) {
-    const base = splitVagueName(v.name)?.base || v.name;
-    return `${base} ${v.note}`;
-  }
+  const v = lineOf(obj);
+  if (v.amount_note) return `${v.name} ${v.amount_note}`;
   const noUnitZero = obj.quantity === 0 && !(typeof obj.unit === 'string' && obj.unit.trim());
   if (noUnitZero && typeof obj.name === 'string' && obj.name.trim()) return obj.name.trim();
   return null;
@@ -225,11 +232,12 @@ export function updateRecipeSummary(
       const nm = typeof ing.name === 'string' ? ing.name.trim() : '';
       if (!nm) continue;
       seen.add(key(nm));
-      const vague = vagueIngredient(ing);
-      const base = vague ? (splitVagueName(vague.name)?.base || nm) : nm;
+      const line = lineOf(ing);
+      const vague = line.amount_note ? line : null;
+      const base = vague ? line.name || nm : nm;
       const prev = old.get(key(base)) ?? old.get(key(nm));
       seen.add(key(base));
-      const next = vague ? vague.note : qtyLabel(ing.quantity, ing.unit);
+      const next = vague ? vague.amount_note! : qtyLabel(ing.quantity, ing.unit);
       if (!prev) changes.push(`+ ${base} ${next}`.trim());
       else {
         const before = prev.amount_note ?? qtyLabel(prev.quantity, prev.unit);
@@ -279,8 +287,8 @@ export function createRecipeSummary(args: Record<string, unknown>, language: Cha
       const obj = ing as Record<string, unknown>;
       const name = typeof obj.name === 'string' ? obj.name.trim() : '';
       if (!name) return '';
-      const vague = vagueIngredient(obj);
-      if (vague) return `${splitVagueName(vague.name)?.base || name} ${vague.note}`;
+      const line = lineOf(obj);
+      if (line.amount_note) return `${line.name || name} ${line.amount_note}`;
       const hasQty = typeof obj.quantity === 'number' && obj.quantity > 0;
       return hasQty ? `${name} ${qtyLabel(obj.quantity, obj.unit)}` : name;
     })

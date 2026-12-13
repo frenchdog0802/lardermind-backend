@@ -55,6 +55,7 @@ function parseIngredients(raw: unknown): RecipeIngredientInput[] {
       typeof row.unit === 'string' && row.unit.trim() ? row.unit.trim() : note ? '' : 'pcs';
     const ing: RecipeIngredientInput = { name, quantity, unit };
     if (note) ing.amount_note = note;
+    if (typeof row.canonical_en === 'string' && row.canonical_en.trim()) ing.canonical_en = row.canonical_en.trim();
     if (typeof row.ingredient_id === 'string' && row.ingredient_id.trim()) {
       ing.ingredient_id = row.ingredient_id.trim();
     }

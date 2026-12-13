@@ -423,6 +423,11 @@ export const COOKING_TOOLS: LlmToolDefinition[] = [
               required: ['meal_name', 'meal_type', 'serving_date'],
             },
           },
+          allow_repeat: {
+            type: 'boolean',
+            description:
+              'Default false: the server skips a dish already planned in the same range (skippedDuplicates). Pass true ONLY when the user explicitly asks to repeat a dish.',
+          },
           addShortagesToShoppingList: {
             type: 'boolean',
             description:

@@ -8,6 +8,7 @@ import {
   type PantryItemRow,
 } from './pantry';
 import { selectInChunks } from './sql-utils';
+import { legacyNameNote, keyOfRow, normalizeIngredientLine, readRowAmount, cleanName } from './ingredient-identity';
 import {
   canonicalIngredientKey,
   canonicalRiceName,
@@ -17,8 +18,6 @@ import {
   standardConvert,
   unitKind,
   cookState,
-  splitVagueName,
-  vagueAmountNote,
   roundKitchenQuantity,
   convertQtyAcrossKinds,
 } from './units';
@@ -37,6 +36,8 @@ export type ShoppingListItemRow = {
   version?: number | null;
   /** Vague amount ('to taste', '少許'): such rows have quantity 0 and unit ''. */
   amount_note?: string | null;
+  /** Cross-language identity, stored on write (migration 0018); legacy rows fall back to the name. */
+  canonical_key?: string | null;
 };
 
 export type ShoppingListItemDto = {
@@ -119,11 +120,7 @@ function flagFromRow(row: ShoppingListItemRow): boolean {
  * round-6d placeholder name ("salt (to taste)", 1 pcs). null for numeric rows.
  */
 export function rowVagueNote(row: Pick<ShoppingListItemRow, 'name' | 'amount_note'> & { quantity?: string | null }): string | null {
-  const stored = row.amount_note?.trim();
-  // A row with a real quantity is numeric even if a stale note survived an update.
-  const q = 'quantity' in row ? Number((row as { quantity?: string | null }).quantity ?? 0) : 0;
-  if (stored) return Number.isFinite(q) && q > 0 ? null : stored;
-  return splitVagueName(row.name)?.note ?? null;
+  return readRowAmount(row, { legacyAnyQty: true }).note;
 }
 
 export function isVagueRow(row: Pick<ShoppingListItemRow, 'name' | 'amount_note'>): boolean {
@@ -137,7 +134,7 @@ export function toShoppingListItemDto(
   // Vague rows are presented without a number and with a clean name (not persisted here).
   const quantity = note ? 0 : quantityFromRow(row.quantity);
   const unit = note ? '' : (row.unit ?? 'pcs');
-  const name = note ? (splitVagueName(row.name)?.base || row.name) : row.name;
+  const name = note ? readRowAmount(row, { legacyAnyQty: true }).name : row.name;
   const checked = row.checked === 1;
   const synced_to_pantry = flagFromRow(row);
   const version = row.version ?? 1;
@@ -207,28 +204,28 @@ export async function createShoppingListItem(
   const checked = input.checked ? 1 : 0;
   // Check no longer auto-writes pantry; flag stays 0 until batch sync.
   const hasBeenAdded = 0;
-  const note = input.amount_note?.trim() || null;
-  const unit = note ? '' : input.unit?.trim() || 'pcs';
-  const quantity = note ? 0 : input.quantity;
+  // Clean name + amount_note + canonical_key (a vague line is stored as quantity 0, unit '').
+  const line = normalizeIngredientLine(input, { defaultUnit: 'pcs' });
 
   await db
     .prepare(
       `INSERT INTO shopping_list_items
-        (id, user_id, name, quantity, unit, checked, ingredient_id, has_been_added_to_pantry, created_at, updated_at, amount_note)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        (id, user_id, name, quantity, unit, checked, ingredient_id, has_been_added_to_pantry, created_at, updated_at, amount_note, canonical_key)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .bind(
       id,
       userId,
-      input.name,
-      String(quantity),
-      unit,
+      line.name,
+      String(line.quantity),
+      line.unit,
       checked,
       input.ingredient_id ?? null,
       hasBeenAdded,
       now,
       now,
-      note,
+      line.amount_note,
+      line.canonical_key,
     )
     .run();
 
@@ -261,84 +258,178 @@ export async function findUncheckedByNameUnitCi(
     .first<ShoppingListItemRow>();
 }
 
-/**
- * Upsert by canonical ingredient key (cross-language: "Eggs" == "雞蛋") onto an unchecked
- * row: same unit first, else any convertible unit (weight/volume, density, cooked rice ->
- * raw). Incompatible units stay separate. The existing row keeps its display name.
- * Checked-only matches create a new unchecked row (do not revive checked lines).
- */
-export async function mergeAddShoppingListItem(
-  db: D1Database,
-  userId: string,
-  input: ShoppingListItemInput,
-): Promise<{
+export type MergeAddResult = {
   item: ShoppingListItemRow;
   merged: boolean;
   alreadyOnList?: boolean;
   /** Vague placeholder row(s) ('garlic 少許') that this numeric add replaced. */
   replacedVague?: Array<{ name: string; note: string }>;
-}> {
+};
+
+type WorkState = 'clean' | 'new' | 'dirty' | 'deleted';
+type WorkRow = { row: ShoppingListItemRow; state: WorkState };
+
+/**
+ * In-memory view of a user's unchecked shopping rows. Add/collapse logic mutates it; the
+ * resulting INSERT/UPDATE/DELETE statements are committed in ONE db.batch (atomic).
+ */
+class ShoppingWorkingSet {
+  readonly rows: WorkRow[];
+  /** Version of every loaded row at load time (for the optimistic guard of a collapse batch). */
+  private readonly loadedVersions = new Map<string, number>();
+
+  constructor(rows: ShoppingListItemRow[], private readonly userId: string, private readonly now: number) {
+    this.rows = rows.map((row) => ({ row: { ...row }, state: 'clean' as WorkState }));
+    for (const r of rows) this.loadedVersions.set(r.id, r.version ?? 1);
+  }
+
+  /**
+   * First statement of a read-modify-write batch: fails (aborting the whole batch) unless every
+   * row it will update or delete is still at the version that was read. Two concurrent
+   * collapse passes therefore never both apply; the loser re-reads.
+   */
+  guardStatement(db: D1Database): D1PreparedStatement | null {
+    // D1 allows 100 bound parameters per statement: guard the first 45 touched rows.
+    const touched = this.rows.filter((w) => w.state === 'dirty' || w.state === 'deleted').slice(0, 45);
+    if (touched.length === 0) return null;
+    const cond = touched.map(() => '(id = ? AND COALESCE(version, 1) = ?)').join(' OR ');
+    const binds: unknown[] = [];
+    for (const w of touched) binds.push(w.row.id, this.loadedVersions.get(w.row.id) ?? 1);
+    return db
+      .prepare(
+        `SELECT CASE WHEN (SELECT COUNT(*) FROM shopping_list_items WHERE ${cond}) = ${touched.length}
+                THEN 1 ELSE json('stale shopping rows') END AS ok`,
+      )
+      .bind(...binds);
+  }
+
+  live(): WorkRow[] {
+    return this.rows.filter((w) => w.state !== 'deleted');
+  }
+
+  create(fields: {
+    name: string;
+    quantity: number;
+    unit: string;
+    amount_note: string | null;
+    canonical_key: string;
+    ingredient_id?: string | null;
+    checked?: boolean;
+  }): WorkRow {
+    const row: ShoppingListItemRow = {
+      id: crypto.randomUUID(),
+      user_id: this.userId,
+      name: fields.name,
+      quantity: String(fields.quantity),
+      unit: fields.unit,
+      checked: fields.checked ? 1 : 0,
+      ingredient_id: fields.ingredient_id ?? null,
+      has_been_added_to_pantry: 0,
+      created_at: this.now,
+      updated_at: this.now,
+      version: 1,
+      amount_note: fields.amount_note,
+      canonical_key: fields.canonical_key,
+    };
+    const w: WorkRow = { row, state: 'new' };
+    this.rows.push(w);
+    return w;
+  }
+
+  update(w: WorkRow, fields: Partial<Pick<ShoppingListItemRow, 'name' | 'unit' | 'amount_note' | 'canonical_key'>> & { quantity?: number }): void {
+    const { quantity, ...rest } = fields;
+    Object.assign(w.row, rest);
+    if (quantity !== undefined) w.row.quantity = String(quantity);
+    w.row.updated_at = this.now;
+    if (w.state === 'clean') {
+      w.state = 'dirty';
+      w.row.version = (w.row.version ?? 1) + 1;
+    }
+  }
+
+  remove(w: WorkRow): void {
+    w.state = 'deleted';
+  }
+
+  get insertedAny(): boolean {
+    return this.rows.some((w) => w.state === 'new');
+  }
+
+  /** Pending changes by kind (used to build SQL for the batch and for the offline backfill). */
+  changes(): { inserted: ShoppingListItemRow[]; updated: ShoppingListItemRow[]; deleted: ShoppingListItemRow[] } {
+    const pick = (st: WorkState) => this.rows.filter((w) => w.state === st).map((w) => w.row);
+    return { inserted: pick('new'), updated: pick('dirty'), deleted: pick('deleted') };
+  }
+
+  statements(db: D1Database): D1PreparedStatement[] {
+    const out: D1PreparedStatement[] = [];
+    for (const { row: r, state } of this.rows) {
+      if (state === 'new') {
+        out.push(
+          db
+            .prepare(
+              `INSERT INTO shopping_list_items
+                (id, user_id, name, quantity, unit, checked, ingredient_id, has_been_added_to_pantry, created_at, updated_at, amount_note, canonical_key)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            )
+            .bind(r.id, r.user_id, r.name, r.quantity ?? '0', r.unit ?? 'pcs', r.checked, r.ingredient_id, r.has_been_added_to_pantry, r.created_at, r.updated_at, r.amount_note ?? null, r.canonical_key ?? null),
+        );
+      } else if (state === 'dirty') {
+        out.push(
+          db
+            .prepare(
+              `UPDATE shopping_list_items
+               SET name = ?, quantity = ?, unit = ?, amount_note = ?, canonical_key = ?, updated_at = ?, version = COALESCE(version, 1) + 1
+               WHERE id = ? AND user_id = ?`,
+            )
+            .bind(r.name, r.quantity ?? '0', r.unit ?? 'pcs', r.amount_note ?? null, r.canonical_key ?? null, r.updated_at, r.id, r.user_id),
+        );
+      } else if (state === 'deleted') {
+        out.push(db.prepare(`DELETE FROM shopping_list_items WHERE id = ? AND user_id = ?`).bind(r.id, r.user_id));
+      }
+    }
+    return out;
+  }
+}
+
+/** Pure merge of ONE input into the working set (same semantics for single and batch adds). */
+function applyMergeAdd(set: ShoppingWorkingSet, input: ShoppingListItemInput): MergeAddResult {
   // A vague amount ("醬油（少許）", "salt (to taste)", amount_note, quantity 0 with no unit) never
   // gets a number. If the ingredient is already on the list (any numeric or vague row) that
   // row is left UNCHANGED and reported as already on the list; otherwise a number-less row
   // (quantity 0, unit '', amount_note) is added. The name stays clean.
-  const vagueSplit = splitVagueName(input.name.trim());
-  const explicitNote = input.amount_note?.trim() || null;
-  const noUnitZero = input.quantity === 0 && !(input.unit ?? '').trim();
-  const vagueNote =
-    vagueSplit?.note ??
-    explicitNote ??
-    vagueAmountNote(input.unit) ??
-    vagueAmountNote(input.quantity) ??
-    (noUnitZero ? 'to taste' : null);
-  const isVagueInput = !!vagueNote;
-  if (vagueNote) {
-    input = {
-      ...input,
-      name: vagueSplit?.base || input.name.trim(),
-      quantity: 0,
-      unit: '',
-      amount_note: vagueNote,
-    };
-  }
-  const unit = isVagueInput ? '' : normalizeShoppingUnit(input.unit);
-  const canonicalName = canonicalRiceName(input.name);
-  if (canonicalName !== input.name) input = { ...input, name: canonicalName };
-  const key = canonicalIngredientKey(input.name, input.canonical_en);
-  const { results } = await db
-    .prepare(
-      `SELECT * FROM shopping_list_items
-       WHERE user_id = ? AND checked = 0 ORDER BY created_at ASC, rowid ASC`,
-    )
-    .bind(userId)
-    .all<ShoppingListItemRow>();
-  const sameKey = (results ?? []).filter((r) => canonicalIngredientKey(r.name) === key);
-  const vagueRows = sameKey.filter(isVagueRow);
+  const line = normalizeIngredientLine(input, { zeroIsVague: true, defaultUnit: 'pcs' });
+  const isVagueInput = line.amount_note != null;
+  const name = canonicalRiceName(line.name);
+  const key = line.canonical_key;
+  const unit = isVagueInput ? '' : normalizeShoppingUnit(line.unit);
+  const sameKey = set.live().filter((w) => w.row.checked === 0 && keyOfRow(w.row) === key);
+  const vagueRows = sameKey.filter((w) => isVagueRow(w.row));
+  // Captured BEFORE any mutation (an upgraded placeholder loses its note).
+  const replacedInfo = replacedVagueInfo(vagueRows);
   if (isVagueInput) {
-    const hit = sameKey.find((r) => !isVagueRow(r)) ?? sameKey[0];
-    if (hit) return { item: hit, merged: true, alreadyOnList: true };
-    const item = await createShoppingListItem(db, userId, input);
-    return { item, merged: false };
+    const hit = sameKey.find((w) => !isVagueRow(w.row)) ?? sameKey[0];
+    if (hit) return { item: { ...hit.row }, merged: true, alreadyOnList: true };
+    const w = set.create({ name, quantity: 0, unit: '', amount_note: line.amount_note, canonical_key: key, ingredient_id: input.ingredient_id, checked: input.checked });
+    return { item: { ...w.row }, merged: false };
   }
   const candidates = sameKey
-    .filter((r) => !isVagueRow(r))
-    .sort((a, b) => Number(cookState(canonicalRiceName(a.name)) === 'cooked') - Number(cookState(canonicalRiceName(b.name)) === 'cooked'));
+    .filter((w) => !isVagueRow(w.row))
+    .sort((a, b) => Number(cookState(canonicalRiceName(a.row.name)) === 'cooked') - Number(cookState(canonicalRiceName(b.row.name)) === 'cooked'));
   // Same unit first, else any convertible unit; quantities always go through the cooked/raw
   // factor so "白飯（冷飯）600 g" adds 200 g of raw rice.
-  const sameUnit = candidates.filter(
-    (r) => normalizeShoppingUnit(r.unit).toLowerCase() === unit.toLowerCase(),
-  );
-  let existing: ShoppingListItemRow | null = null;
+  const sameUnit = candidates.filter((w) => normalizeShoppingUnit(w.row.unit).toLowerCase() === unit.toLowerCase());
+  let existing: WorkRow | null = null;
   let combined: { qty: number; unit: string } | null = null;
-  for (const row of [...sameUnit, ...candidates.filter((r) => !sameUnit.includes(r))]) {
+  for (const w of [...sameUnit, ...candidates.filter((c) => !sameUnit.includes(c))]) {
     // Convertible units sum in the row's unit; a count + a mass (3 pcs tomato + 300 g) sum into
     // ONE row in the mass unit via the default per-piece weights.
     const c = combineQuantities(
-      { qty: quantityFromRow(row.quantity), unit: normalizeShoppingUnit(row.unit), name: canonicalRiceName(row.name) },
-      { qty: input.quantity, unit, name: input.name },
+      { qty: quantityFromRow(w.row.quantity), unit: normalizeShoppingUnit(w.row.unit), name: canonicalRiceName(w.row.name) },
+      { qty: line.quantity, unit, name },
     );
     if (c) {
-      existing = row;
+      existing = w;
       combined = c;
       break;
     }
@@ -347,98 +438,124 @@ export async function mergeAddShoppingListItem(
     // A real quantity replaces a vague placeholder row (clean name wins).
     const [placeholder, ...extraVague] = vagueRows;
     if (placeholder) {
-      for (const v of extraVague) await deleteShoppingListItem(db, userId, v.id);
-      const upgraded = await updateShoppingListItem(db, userId, placeholder.id, {
-        name: input.name,
-        quantity: roundShoppingQuantity(input.quantity, unit),
+      for (const v of extraVague) set.remove(v);
+      set.update(placeholder, {
+        name,
+        quantity: roundShoppingQuantity(line.quantity, unit),
         unit,
         amount_note: null,
+        canonical_key: key,
       });
-      if (upgraded) {
-        return { item: upgraded, merged: true, replacedVague: replacedVagueInfo(vagueRows) };
-      }
+      return { item: { ...placeholder.row }, merged: true, replacedVague: replacedInfo };
     }
-    const item = await createShoppingListItem(db, userId, { ...input, unit });
-    return { item, merged: false };
+    const w = set.create({ name, quantity: line.quantity, unit, amount_note: null, canonical_key: key, ingredient_id: input.ingredient_id, checked: input.checked });
+    return { item: { ...w.row }, merged: false };
   }
-
-  for (const v of vagueRows) await deleteShoppingListItem(db, userId, v.id);
-  const updated = await updateShoppingListItem(db, userId, existing.id, {
+  for (const v of vagueRows) set.remove(v);
+  set.update(existing, {
     quantity: roundShoppingQuantity(combined.qty, combined.unit),
     unit: combined.unit,
+    canonical_key: key,
   });
-  if (!updated) {
-    throw new Error('Failed to merge shopping list item');
-  }
   return {
-    item: updated,
+    item: { ...existing.row },
     merged: true,
-    ...(vagueRows.length ? { replacedVague: replacedVagueInfo(vagueRows) } : {}),
+    ...(vagueRows.length ? { replacedVague: replacedInfo } : {}),
   };
 }
 
-function replacedVagueInfo(rows: ShoppingListItemRow[]): Array<{ name: string; note: string }> {
-  return rows.map((r) => ({
-    name: splitVagueName(r.name)?.base || r.name,
-    note: rowVagueNote(r) ?? '',
-  }));
-}
-
-/**
- * Merge-on-read: collapse existing duplicate rows that share a canonical ingredient key and
- * have convertible units (quantities summed into the oldest row, the rest deleted). Only
- * unchecked, not-yet-pantry-synced rows are touched, so a checked-off line is never revived.
- * Idempotent: a second run finds nothing to merge. Returns how many rows were removed.
- */
-export async function collapseShoppingDuplicates(
-  db: D1Database,
-  userId: string,
-): Promise<number> {
+async function loadUncheckedRows(db: D1Database, userId: string): Promise<ShoppingListItemRow[]> {
   const { results } = await db
     .prepare(
       `SELECT * FROM shopping_list_items
-       WHERE user_id = ? AND checked = 0 AND COALESCE(has_been_added_to_pantry, 0) = 0
-       ORDER BY created_at ASC, rowid ASC`,
+       WHERE user_id = ? AND checked = 0 ORDER BY created_at ASC, rowid ASC`,
     )
     .bind(userId)
     .all<ShoppingListItemRow>();
-  const byKey = new Map<string, ShoppingListItemRow[]>();
-  for (const r of results ?? []) {
-    const key = canonicalIngredientKey(r.name);
+  return results ?? [];
+}
+
+/**
+ * Add many items atomically: the unchecked list is read ONCE, every item is merged in memory by
+ * canonical key (cross-language: "Eggs" == "雞蛋"; same unit first, else any convertible unit,
+ * cooked rice -> raw; incompatible units stay separate), and everything is written in a single
+ * db.batch. If new rows were inserted, a collapse pass then folds any duplicates a concurrent
+ * request may have inserted at the same time. Results are in input order.
+ */
+export async function mergeAddShoppingListItems(
+  db: D1Database,
+  userId: string,
+  items: ShoppingListItemInput[],
+): Promise<MergeAddResult[]> {
+  if (items.length === 0) return [];
+  const now = nowUnixSeconds();
+  const set = new ShoppingWorkingSet(await loadUncheckedRows(db, userId), userId, now);
+  const results = items.map((item) => applyMergeAdd(set, item));
+  const writes = set.statements(db);
+  if (writes.length > 0) await db.batch(writes);
+  if (set.insertedAny) await collapseShoppingDuplicates(db, userId);
+  return results;
+}
+
+/** Single-item form of mergeAddShoppingListItems. */
+export async function mergeAddShoppingListItem(
+  db: D1Database,
+  userId: string,
+  input: ShoppingListItemInput,
+): Promise<MergeAddResult> {
+  const [result] = await mergeAddShoppingListItems(db, userId, [input]);
+  return result!;
+}
+
+function replacedVagueInfo(rows: WorkRow[]): Array<{ name: string; note: string }> {
+  return rows.map(({ row }) => ({
+    name: readRowAmount(row, { legacyAnyQty: true }).name,
+    note: rowVagueNote(row) ?? '',
+  }));
+}
+
+/** Folds convertible duplicates (same canonical key) of the working set; see collapseShoppingDuplicates. */
+function planCollapse(set: ShoppingWorkingSet): number {
+  const byKey = new Map<string, WorkRow[]>();
+  for (const w of set.live()) {
+    if (w.row.checked !== 0 || (w.row.has_been_added_to_pantry ?? 0) !== 0) continue;
+    const key = keyOfRow(w.row);
     if (!key) continue;
-    byKey.set(key, [...(byKey.get(key) ?? []), r]);
+    byKey.set(key, [...(byKey.get(key) ?? []), w]);
   }
   // Survivors are raw / plain rows, never a cooked-state line (so quantities stay in raw units).
-  const isCooked = (r: ShoppingListItemRow) => cookState(canonicalRiceName(r.name)) === 'cooked';
-  for (const [k, rows] of byKey) byKey.set(k, [...rows.filter((r) => !isCooked(r)), ...rows.filter(isCooked)]);
+  const isCooked = (w: WorkRow) => cookState(canonicalRiceName(w.row.name)) === 'cooked';
+  for (const [k, rows] of byKey) byKey.set(k, [...rows.filter((w) => !isCooked(w)), ...rows.filter(isCooked)]);
+  const isVague = (w: WorkRow) => isVagueRow(w.row);
   let removed = 0;
-  for (const group of byKey.values()) {
+  for (let group of byKey.values()) {
     if (group.length < 2) continue;
     // A vague placeholder ("salt (to taste)") is dropped when a real-quantity row exists.
-    const isVague = isVagueRow;
-    if (group.some((r) => !isVague(r)) && group.some(isVague)) {
+    if (group.some((w) => !isVague(w)) && group.some(isVague)) {
       for (const v of group.filter(isVague)) {
-        if (await deleteShoppingListItem(db, userId, v.id).then((r) => r.status === 'deleted')) removed += 1;
+        set.remove(v);
+        removed += 1;
       }
-      group.splice(0, group.length, ...group.filter((r) => !isVague(r)));
+      group = group.filter((w) => !isVague(w));
       if (group.length < 2) continue;
     }
     // Several vague rows of one ingredient collapse to the first.
     if (group.every(isVague)) {
       for (const v of group.slice(1)) {
-        if (await deleteShoppingListItem(db, userId, v.id).then((r) => r.status === 'deleted')) removed += 1;
+        set.remove(v);
+        removed += 1;
       }
       continue;
     }
     // Survivors: one per distinct (non-convertible) unit family, in creation order.
-    const survivors: Array<{ row: ShoppingListItemRow; qty: number; unit: string; touched: boolean }> = [];
-    for (const row of group) {
-      const qty = quantityFromRow(row.quantity);
+    const survivors: Array<{ w: WorkRow; qty: number; unit: string; touched: boolean }> = [];
+    for (const w of group) {
+      const qty = quantityFromRow(w.row.quantity);
       let target: (typeof survivors)[number] | null = null;
       for (const sv of survivors) {
         const c = combineQuantities(
-          { qty: sv.qty, unit: sv.unit, name: canonicalRiceName(sv.row.name) },
-          { qty, unit: normalizeShoppingUnit(row.unit), name: canonicalRiceName(row.name) },
+          { qty: sv.qty, unit: sv.unit, name: canonicalRiceName(sv.w.row.name) },
+          { qty, unit: normalizeShoppingUnit(w.row.unit), name: canonicalRiceName(w.row.name) },
         );
         if (c) {
           sv.qty = c.qty;
@@ -448,21 +565,60 @@ export async function collapseShoppingDuplicates(
         }
       }
       if (!target) {
-        survivors.push({ row, qty, unit: normalizeShoppingUnit(row.unit), touched: false });
+        survivors.push({ w, qty, unit: normalizeShoppingUnit(w.row.unit), touched: false });
         continue;
       }
       target.touched = true;
-      if (await deleteShoppingListItem(db, userId, row.id).then((r) => r.status === 'deleted')) removed += 1;
+      set.remove(w);
+      removed += 1;
     }
     for (const s of survivors) {
       if (!s.touched) continue;
-      await updateShoppingListItem(db, userId, s.row.id, {
-        quantity: roundShoppingQuantity(s.qty, s.unit),
-        unit: s.unit,
-      });
+      set.update(s.w, { quantity: roundShoppingQuantity(s.qty, s.unit), unit: s.unit, canonical_key: keyOfRow(s.w.row) });
     }
   }
   return removed;
+}
+
+/** Pure collapse of loaded rows (no DB): what a collapse pass would update / delete. */
+export function planShoppingCollapse(rows: ShoppingListItemRow[], userId: string): {
+  removed: number;
+  updated: ShoppingListItemRow[];
+  deleted: ShoppingListItemRow[];
+} {
+  const set = new ShoppingWorkingSet(rows, userId, nowUnixSeconds());
+  const removed = planCollapse(set);
+  const { updated, deleted } = set.changes();
+  return { removed, updated, deleted };
+}
+
+/**
+ * Collapse existing duplicate rows that share a canonical ingredient key and have convertible
+ * units (quantities summed into the oldest row, the rest deleted), in ONE atomic batch. Only
+ * unchecked, not-yet-pantry-synced rows are touched, so a checked-off line is never revived.
+ * Idempotent. This WRITES: call it after write batches (and from the backfill), never from a
+ * GET. Returns how many rows were removed.
+ */
+export async function collapseShoppingDuplicates(
+  db: D1Database,
+  userId: string,
+): Promise<number> {
+  // Optimistic: a concurrent collapse / write that changed a touched row aborts the batch
+  // (guard statement); re-read and plan again against the new state.
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const set = new ShoppingWorkingSet(await loadUncheckedRows(db, userId), userId, nowUnixSeconds());
+    const removed = planCollapse(set);
+    const writes = set.statements(db);
+    if (writes.length === 0) return 0;
+    const guard = set.guardStatement(db);
+    try {
+      await db.batch(guard ? [guard, ...writes] : writes);
+      return removed;
+    } catch (e) {
+      if (attempt === 3) throw e;
+    }
+  }
+  return 0;
 }
 
 export class VersionConflictError extends Error {
@@ -494,7 +650,8 @@ export async function updateShoppingListItem(
     throw new VersionConflictError(existing);
   }
 
-  const name = patch.name ?? existing.name;
+  const nameNote = patch.name !== undefined ? legacyNameNote(patch.name) : null;
+  const name = patch.name !== undefined ? cleanName(patch.name) : existing.name;
   const quantity =
     patch.quantity !== undefined
       ? patch.quantity
@@ -510,13 +667,30 @@ export async function updateShoppingListItem(
   // Preserve sync flag; check/uncheck no longer mutates pantry.
   const hasBeenAdded = flagFromRow(existing) ? 1 : 0;
 
+  // A numeric quantity update clears a leftover note unless the caller sets one explicitly.
+  const amountNote =
+    patch.amount_note !== undefined
+      ? patch.amount_note
+      : nameNote
+        ? nameNote
+        : quantity > 0 && existing.amount_note
+          ? null
+          : (existing.amount_note ?? null);
+  // Identity follows the name (or the model's english hint); legacy rows are healed on touch.
+  const canonicalKey =
+    patch.name !== undefined || patch.canonical_en !== undefined
+      ? canonicalIngredientKey(name, patch.canonical_en)
+      : keyOfRow(existing);
+
   const now = nowUnixSeconds();
 
   const result = await db
     .prepare(
+      // Explicit ?N numbering: the identity columns bind last, the rest keep their order.
       `UPDATE shopping_list_items
-       SET name = ?, quantity = ?, unit = ?, checked = ?, ingredient_id = ?, has_been_added_to_pantry = ?, updated_at = ?, version = COALESCE(version, 1) + 1
-       WHERE id = ? AND user_id = ? AND COALESCE(version, 1) = ?`,
+       SET name = ?1, quantity = ?2, unit = ?3, checked = ?4, ingredient_id = ?5, has_been_added_to_pantry = ?6,
+           updated_at = ?7, version = COALESCE(version, 1) + 1, amount_note = ?11, canonical_key = ?12
+       WHERE id = ?8 AND user_id = ?9 AND COALESCE(version, 1) = ?10`,
     )
     .bind(
       name,
@@ -529,6 +703,8 @@ export async function updateShoppingListItem(
       id,
       userId,
       currentVersion,
+      amountNote,
+      canonicalKey,
     )
     .run();
 
@@ -536,19 +712,6 @@ export async function updateShoppingListItem(
     const current = await getShoppingListItem(db, userId, id);
     if (!current) return null;
     throw new VersionConflictError(current);
-  }
-  // A numeric quantity update clears a leftover note unless the caller sets one explicitly.
-  const noteToWrite =
-    patch.amount_note !== undefined
-      ? patch.amount_note
-      : quantity > 0 && existing.amount_note
-        ? null
-        : undefined;
-  if (noteToWrite !== undefined) {
-    await db
-      .prepare(`UPDATE shopping_list_items SET amount_note = ? WHERE id = ? AND user_id = ?`)
-      .bind(noteToWrite, id, userId)
-      .run();
   }
   return getShoppingListItem(db, userId, id);
 }
@@ -650,7 +813,7 @@ class PantryWorkingSet {
     return (
       this.rows.find(
         (r) =>
-          canonicalIngredientKey(r.name) === key &&
+          keyOfRow(r) === key &&
           (unitsCompatible(r.unit, unit) || countMassQty(1, unit, r.unit, name) != null),
       ) ?? null
     );
@@ -675,7 +838,7 @@ function planPantryMergeAdd(
   db: D1Database,
   userId: string,
   pantry: PantryWorkingSet,
-  input: { name: string; quantity: number; unit: string; ingredient_id?: string },
+  input: { name: string; quantity: number; unit: string; ingredient_id?: string; canonical_key?: string },
   now: number,
   writes: D1PreparedStatement[],
 ): void {
@@ -691,6 +854,7 @@ function planPantryMergeAdd(
       ingredient_id: input.ingredient_id ?? null,
       created_at: now,
       updated_at: now,
+      canonical_key: input.canonical_key ?? canonicalIngredientKey(input.name),
     };
     writes.push(insertPantryStatement(db, row));
     pantry.add(row);
@@ -825,6 +989,7 @@ export async function syncItemsToPantry(
           quantity,
           unit,
           ...(row.ingredient_id ? { ingredient_id: row.ingredient_id } : {}),
+          canonical_key: keyOfRow(row),
         },
         now,
         writes,
@@ -928,7 +1093,7 @@ function roundShoppingQuantity(qty: number, unit: string | null | undefined): nu
 export async function subtractIngredientsFromShoppingList(
   db: D1Database,
   userId: string,
-  ingredients: ReadonlyArray<{ name: string; quantity: number; unit: string | null | undefined }>,
+  ingredients: ReadonlyArray<{ name: string; quantity: number; unit: string | null | undefined; canonical_key?: string | null }>,
 ): Promise<ShoppingReconcileResult> {
   const out: ShoppingReconcileResult = { removedRows: 0, reducedRows: 0 };
   const wanted = ingredients.filter((i) => i.quantity > 0 && i.name.trim());
@@ -945,12 +1110,12 @@ export async function subtractIngredientsFromShoppingList(
   const left = new Map<string, number>(rows.map((r) => [r.id, quantityFromRow(r.quantity)]));
   const touched = new Set<string>();
   for (const ing of wanted) {
-    const key = canonicalIngredientKey(ing.name);
+    const key = ing.canonical_key?.trim() || canonicalIngredientKey(cleanName(ing.name));
     let remaining = ing.quantity;
     const remUnit = normalizeShoppingUnit(ing.unit);
     for (const row of rows) {
       if (remaining <= 1e-9) break;
-      if (canonicalIngredientKey(row.name) !== key) continue;
+      if (keyOfRow(row) !== key) continue;
       const have = left.get(row.id) ?? 0;
       if (have <= 0) continue;
       const rowUnit = normalizeShoppingUnit(row.unit);

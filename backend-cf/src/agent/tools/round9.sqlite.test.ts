@@ -57,9 +57,10 @@ describe('R9 idempotent vague-name normalization', () => {
       dto = (await updateRecipe(db, U, r.id, { ingredients: dto.ingredients }))!;
     }
     expect(dto.ingredients[0]).toEqual({ name: '鹽', quantity: 0, unit: '', amount_note: '一小撮' });
-    const raw = db.prepare('SELECT name FROM recipe_ingredients WHERE recipe_id = ?');
-    const rows = (await raw.bind(r.id).all<{ name: string }>()).results ?? [];
-    expect(rows[0]!.name).toBe('鹽（一小撮）');
+    // r11: the name is stored CLEAN; the note lives in amount_note (never a suffix).
+    const raw = db.prepare('SELECT name, amount_note, canonical_key FROM recipe_ingredients WHERE recipe_id = ?');
+    const rows = (await raw.bind(r.id).all<{ name: string; amount_note: string; canonical_key: string }>()).results ?? [];
+    expect(rows[0]).toMatchObject({ name: '鹽', amount_note: '一小撮', canonical_key: 'salt' });
     // legacy double-suffix rows are repaired in the DTO (no write on read)
     await db.prepare(`UPDATE recipe_ingredients SET name = ? WHERE recipe_id = ?`).bind('鹽（一小撮）（一小撮）', r.id).run();
     expect((await getRecipeDto(db, U, r.id))!.ingredients[0]).toMatchObject({ name: '鹽', amount_note: '一小撮' });
@@ -86,7 +87,7 @@ describe('R9 availability shortages', () => {
       .run();
     await createShoppingListItem(db, U, { name: 'Tomato', quantity: 3, unit: 'pcs' });
     const week = await computeWeekAvailability(db, U, '2026-12-20', '2026-12-20');
-    const shortages = week.meals[0]!.shortages;
+    const shortages = week.meals[0]!.toTaste;
     const garlic = shortages.find((s) => s.name === '蒜')!;
     expect(garlic).toMatchObject({ needed: 0, unit: '', amount_note: '少許', onShoppingList: false });
     expect(JSON.stringify(week)).not.toContain('（');

@@ -136,7 +136,10 @@ baking soda | 小蘇打, 小苏打, 蘇打粉, bicarbonate of soda, bicarb
 yeast | 酵母, 酵母粉, 乾酵母, dry yeast
 bread | 麵包, 面包, 吐司, 土司, toast, 白吐司, sandwich bread
 noodle | 麵條, 面条, 麵, 面, 乾麵, 挂麵, 掛麵, noodles
-pasta | 義大利麵, 意大利面, 意麵, 意面, spaghetti, penne, macaroni, 通心粉, 義大利麵條
+pasta | 義大利麵, 意大利面, 意麵, 意面, 義大利麵條
+spaghetti | spaghetti pasta, 義大利直麵, 意大利直面, 直麵
+penne | penne pasta, 筆管麵, 笔管面, 斜管麵
+macaroni | macaroni pasta, 通心粉, 通心麵, 彎管麵
 udon | 烏龍麵, 乌冬面, 烏冬
 rice noodle | 米粉, 河粉, 粿條, 米線, 米线, vermicelli, rice vermicelli
 glass noodle | 冬粉, 粉絲, 粉丝, 韓式冬粉, cellophane noodle, glass noodles

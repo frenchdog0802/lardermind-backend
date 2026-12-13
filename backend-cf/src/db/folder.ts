@@ -7,12 +7,16 @@ export type FolderRow = {
   icon: string;
   created_at: number | null;
   updated_at: number | null;
+  /** Stable key of a seeded default folder ('uncategorized', 'favorites', ...); null for user folders. */
+  system_key?: string | null;
 };
 
 export type FolderDto = {
   id: string;
   name: string;
   icon: string;
+  /** Clients localise default folders by this key; user-created folders have null. */
+  system_key: string | null;
 };
 
 export type FolderInput = {
@@ -31,11 +35,18 @@ export const DEFAULT_FOLDER_NAMES = [
   'Dinner',
 ] as const;
 
+/** system_key of a default folder name ('Favorites' -> 'favorites'); null for other names. */
+export function systemKeyForName(name: string): string | null {
+  const n = name.trim().toLowerCase();
+  return DEFAULT_FOLDER_NAMES.some((d) => d.toLowerCase() === n) ? n : null;
+}
+
 export function toFolderDto(row: FolderRow): FolderDto {
   return {
     id: row.id,
     name: row.name,
     icon: row.icon ?? '',
+    system_key: row.system_key ?? null,
   };
 }
 
@@ -71,15 +82,16 @@ export async function createFolder(
   db: D1Database,
   userId: string,
   input: FolderInput,
+  systemKey: string | null = null,
 ): Promise<FolderRow> {
   const id = crypto.randomUUID();
   const now = nowUnixSeconds();
   await db
     .prepare(
-      `INSERT INTO folders (id, user_id, name, icon, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO folders (id, user_id, name, icon, created_at, updated_at, system_key)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
     )
-    .bind(id, userId, input.name, input.icon ?? '', now, now)
+    .bind(id, userId, input.name, input.icon ?? '', now, now, systemKey)
     .run();
 
   const row = await getFolder(db, userId, id);
@@ -110,20 +122,38 @@ export async function ensureDefaultFolders(
       icon: '',
       created_at: now,
       updated_at: now,
+      system_key: systemKeyForName(name),
     });
   }
-  if (created.length === 0) return existing;
-  await db.batch(
-    created.map((f) =>
+  // Older default folders (seeded before system_key existed) are stamped once.
+  const stamp: D1PreparedStatement[] = [];
+  const stamped = existing.map((f) => {
+    const key = f.system_key ? null : systemKeyForName(f.name);
+    if (!key) return f;
+    stamp.push(
+      db
+        .prepare(`UPDATE folders SET system_key = ? WHERE id = ? AND user_id = ? AND system_key IS NULL`)
+        .bind(key, f.id, userId),
+    );
+    return { ...f, system_key: key };
+  });
+  if (created.length === 0 && stamp.length === 0) return existing;
+  if (created.length === 0) {
+    await db.batch(stamp);
+    return stamped;
+  }
+  await db.batch([
+    ...stamp,
+    ...created.map((f) =>
       db
         .prepare(
-          `INSERT INTO folders (id, user_id, name, icon, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO folders (id, user_id, name, icon, created_at, updated_at, system_key)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
         )
-        .bind(f.id, f.user_id, f.name, f.icon, f.created_at, f.updated_at),
+        .bind(f.id, f.user_id, f.name, f.icon, f.created_at, f.updated_at, f.system_key ?? null),
     ),
-  );
-  const merged = [...existing, ...created];
+  ]);
+  const merged = [...stamped, ...created];
   // Lost a creation race (parallel first loads)? One re-read; the oldest same-named folder
   // (created_at, id) survives and our losing duplicates are deleted.
   const all = await listFolders(db, userId);
@@ -156,7 +186,7 @@ export async function ensureUncategorizedFolder(
     .bind(userId, UNCATEGORIZED_FOLDER_NAME.toLowerCase())
     .first<{ id: string }>();
   if (row?.id) return row.id;
-  const created = await createFolder(db, userId, { name: UNCATEGORIZED_FOLDER_NAME });
+  const created = await createFolder(db, userId, { name: UNCATEGORIZED_FOLDER_NAME }, 'uncategorized');
   return (await dropIfDuplicateFolder(db, userId, created)) ?? created.id;
 }
 

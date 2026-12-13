@@ -133,12 +133,12 @@ describe('Need and week totals share one shortage (salt 18 g)', () => {
     const { meal, week } = needAndWeek([pantry({ id: 'p1', name: 'Salt', quantity: '100', unit: 'pcs' })]);
     expect(meal.shortages).toHaveLength(1);
     expect(meal.shortages[0]).toMatchObject({ name: 'Salt', needed: 18, unit: 'g', reason: 'unit_mismatch' });
-    expect(week).toEqual([{ name: 'Salt', needed: 18, available: 0, unit: 'g' }]);
+    expect(week).toMatchObject([{ name: 'Salt', needed: 18, available: 0, unit: 'g' }]);
   });
 
   it('a genuine shortage appears identically in Need and totals', () => {
     const { meal, week } = needAndWeek([pantry({ id: 'p1', name: 'Salt', quantity: '10', unit: 'g' })]);
     expect(shortageDeficit(meal.shortages[0]!)).toBe(8);
-    expect(week).toEqual([{ name: 'Salt', needed: 8, available: 0, unit: 'g' }]);
+    expect(week).toMatchObject([{ name: 'Salt', needed: 8, available: 0, unit: 'g' }]);
   });
 });
