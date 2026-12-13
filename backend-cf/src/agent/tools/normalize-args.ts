@@ -1,5 +1,5 @@
 import { findPantryByNameLoose, getPantryItem } from '../../db/pantry';
-import { normalizeToolQuantity, normalizeToolUnit, vagueIngredient } from '../../db/units';
+import { normalizeToolQuantity, normalizeToolUnit, splitVagueName, vagueIngredient } from '../../db/units';
 
 type ToolCallLike = { name: string; arguments: Record<string, unknown> };
 
@@ -179,7 +179,18 @@ export async function normalizeToolCallArgs<T extends ToolCallLike>(
           const item = asRecord(raw);
           if (!item) return raw;
           const name = typeof item.name === 'string' ? item.name : '';
-          if (vagueIngredient(item)) return { ...item, quantity: 1, unit: 'pcs' };
+          // Shopping keeps vague items number-less (clean name + amount_note); the pantry has no
+          // place for a note, so it keeps the 1 pcs convention.
+          const vague = vagueIngredient(item);
+          const zeroNoUnit =
+            call.name === 'addItemsToShoppingList' &&
+            item.quantity === 0 &&
+            !(typeof item.unit === 'string' && item.unit.trim());
+          if (vague || zeroNoUnit) {
+            return call.name === 'addItemsToShoppingList'
+              ? { ...item, name: splitVagueName(name)?.base || name, quantity: 0, unit: '', amount_note: vague?.note ?? 'to taste' }
+              : { ...item, quantity: 1, unit: 'pcs' };
+          }
           return {
             ...item,
             ...normalizeToolQuantity(

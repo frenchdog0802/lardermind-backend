@@ -156,28 +156,30 @@ describe('3. stored quantities are kitchen-rounded on merge', () => {
 });
 
 describe('4. vague shopping placeholders carry their note', () => {
-  it('"(to taste)" / "（少許）" names, 1 pcs; a clean-name row wins in both orders', async () => {
+  it('vague rows have no number (amount_note, clean name); a numeric row wins in both orders', async () => {
     const { db } = setup();
     const v = await mergeAddShoppingListItem(db, U, { name: '黑胡椒（少許）', quantity: 0, unit: '' });
-    expect([v.item.name, v.item.unit, Number(v.item.quantity)]).toEqual(['黑胡椒（少許）', 'pcs', 1]);
+    expect([v.item.name, v.item.unit, Number(v.item.quantity), v.item.amount_note]).toEqual(['黑胡椒', '', 0, '少許']);
     const v2 = await mergeAddShoppingListItem(db, U, { name: 'black pepper', quantity: 1, unit: 'to taste' });
-    expect(v2.merged).toBe(true); // same ingredient already listed
+    expect(v2.alreadyOnList).toBe(true); // same ingredient already listed, row untouched
     expect(await listShoppingListItems(db, U)).toHaveLength(1);
     // real quantity arrives: the placeholder becomes the clean row
     const real = await mergeAddShoppingListItem(db, U, { name: 'Black Pepper', quantity: 20, unit: 'g' });
     expect(real.merged).toBe(true);
     const rows = await listShoppingListItems(db, U);
     expect(rows.map((r) => [r.name, Number(r.quantity), r.unit])).toEqual([['Black Pepper', 20, 'g']]);
-    // vague after real: nothing added
+    // vague after real: nothing added, numeric row unchanged
     const again = await mergeAddShoppingListItem(db, U, { name: 'black pepper (to taste)', quantity: 1, unit: 'pcs' });
-    expect(again.merged).toBe(true);
-    expect(await listShoppingListItems(db, U)).toHaveLength(1);
+    expect(again.alreadyOnList).toBe(true);
+    const after = await listShoppingListItems(db, U);
+    expect(after.map((r) => [r.name, Number(r.quantity), r.unit])).toEqual([['Black Pepper', 20, 'g']]);
   });
 
-  it('English name keeps the note; merge-on-read drops a vague row when a real row exists', async () => {
+  it('English vague name stays clean; merge-on-read drops a vague row when a real row exists', async () => {
     const { db } = setup();
     const v = await mergeAddShoppingListItem(db, U, { name: 'soy sauce', quantity: 1, unit: 'to taste' });
-    expect(v.item.name).toBe('soy sauce (to taste)');
+    expect(v.item.name).toBe('soy sauce');
+    expect(v.item.amount_note).toBe('to taste');
     await createShoppingListItem(db, U, { name: '醬油', quantity: 100, unit: 'ml' });
     expect(await collapseShoppingDuplicates(db, U)).toBe(1);
     const rows = await listShoppingListItems(db, U);

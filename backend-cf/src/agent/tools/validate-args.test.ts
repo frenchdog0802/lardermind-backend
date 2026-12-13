@@ -25,8 +25,8 @@ describe('validateToolArgs', () => {
     expect(validateToolArgs('addPantryItems', { items: [{ name: '  ', quantity: 1 }] })).toEqual([
       'items[0].name must not be empty',
     ]);
-    expect(validateToolArgs('addItemsToShoppingList', { items: [{ name: 'salt', quantity: 0 }] })).toEqual([
-      'items[0].quantity must be greater than 0',
+    expect(validateToolArgs('addItemsToShoppingList', { items: [{ name: 'salt', quantity: -1 }] })).toEqual([
+      'items[0].quantity must be at least 0',
     ]);
     expect(validateToolArgs('addItemsToShoppingList', { items: [] })).toEqual([
       'items must have at least 1 item(s)',

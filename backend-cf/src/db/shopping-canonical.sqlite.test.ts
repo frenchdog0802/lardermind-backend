@@ -190,13 +190,13 @@ describe('round 6d: EN then ZH weekly plan lands on one line per canonical ingre
     expect(await collapseShoppingDuplicates(db, U)).toBe(0);
   });
 
-  it('count without a known weight stays separate; vague amounts are 1 pcs with a clean name', async () => {
+  it('count without a known weight stays separate; vague amounts carry no number, clean name + amount_note', async () => {
     const { db } = setup();
     await add(db, 'Truffle', 2, 'pcs');
     expect((await add(db, '松露', 50, 'g', { canonical_en: 'truffle' })).merged).toBe(false);
     const v = await add(db, '醬油（少許）', 0, '', {});
-    expect([v.item.name, v.item.unit, Number(v.item.quantity)]).toEqual(['醬油（少許）', 'pcs', 1]);
+    expect([v.item.name, v.item.unit, Number(v.item.quantity), v.item.amount_note]).toEqual(['醬油', '', 0, '少許']);
     const v2 = await add(db, 'Salt', 1, 'to taste');
-    expect([v2.item.unit, Number(v2.item.quantity)]).toEqual(['pcs', 1]);
+    expect([v2.item.unit, Number(v2.item.quantity), v2.item.amount_note]).toEqual(['', 0, 'to taste']);
   });
 });

@@ -19,7 +19,6 @@ import {
   cookState,
   splitVagueName,
   vagueAmountNote,
-  nameWithAmountNote,
   roundKitchenQuantity,
   convertQtyAcrossKinds,
 } from './units';
@@ -36,6 +35,8 @@ export type ShoppingListItemRow = {
   created_at: number | null;
   updated_at: number | null;
   version?: number | null;
+  /** Vague amount ('to taste', '少許'): such rows have quantity 0 and unit ''. */
+  amount_note?: string | null;
 };
 
 export type ShoppingListItemDto = {
@@ -47,6 +48,8 @@ export type ShoppingListItemDto = {
   synced_to_pantry: boolean;
   version: number;
   ingredient_id?: string;
+  /** Additive: present for vague items (quantity 0, unit ''). */
+  amount_note?: string;
   details: {
     quantity: number;
     unit: string;
@@ -54,6 +57,7 @@ export type ShoppingListItemDto = {
     synced_to_pantry: boolean;
     version: number;
     ingredient_id?: string;
+    amount_note?: string;
   };
 };
 
@@ -65,9 +69,13 @@ export type ShoppingListItemInput = {
   ingredient_id?: string;
   /** Optional english singular key from the model; merges across languages when present. */
   canonical_en?: string;
+  /** Vague amount note; the row is stored with quantity 0 and unit ''. */
+  amount_note?: string;
 };
 
-export type ShoppingListItemPatch = Partial<ShoppingListItemInput>;
+export type ShoppingListItemPatch = Partial<Omit<ShoppingListItemInput, 'amount_note'>> & {
+  amount_note?: string | null;
+};
 
 export type SyncToPantryItemInput = {
   id: string;
@@ -106,11 +114,28 @@ function flagFromRow(row: ShoppingListItemRow): boolean {
   return row.has_been_added_to_pantry === 1;
 }
 
+/**
+ * The vague-amount note of a row: the stored amount_note, else the suffix of a legacy
+ * round-6d placeholder name ("salt (to taste)", 1 pcs). null for numeric rows.
+ */
+export function rowVagueNote(row: Pick<ShoppingListItemRow, 'name' | 'amount_note'>): string | null {
+  const stored = row.amount_note?.trim();
+  if (stored) return stored;
+  return splitVagueName(row.name)?.note ?? null;
+}
+
+export function isVagueRow(row: Pick<ShoppingListItemRow, 'name' | 'amount_note'>): boolean {
+  return rowVagueNote(row) != null;
+}
+
 export function toShoppingListItemDto(
   row: ShoppingListItemRow,
 ): ShoppingListItemDto {
-  const quantity = quantityFromRow(row.quantity);
-  const unit = row.unit ?? 'pcs';
+  const note = rowVagueNote(row);
+  // Vague rows are presented without a number and with a clean name (not persisted here).
+  const quantity = note ? 0 : quantityFromRow(row.quantity);
+  const unit = note ? '' : (row.unit ?? 'pcs');
+  const name = note ? (splitVagueName(row.name)?.base || row.name) : row.name;
   const checked = row.checked === 1;
   const synced_to_pantry = flagFromRow(row);
   const version = row.version ?? 1;
@@ -122,10 +147,11 @@ export function toShoppingListItemDto(
     version,
   };
   if (row.ingredient_id) details.ingredient_id = row.ingredient_id;
+  if (note) details.amount_note = note;
 
   const dto: ShoppingListItemDto = {
     id: row.id,
-    name: row.name,
+    name,
     quantity,
     unit,
     checked,
@@ -134,6 +160,7 @@ export function toShoppingListItemDto(
     details,
   };
   if (row.ingredient_id) dto.ingredient_id = row.ingredient_id;
+  if (note) dto.amount_note = note;
   return dto;
 }
 
@@ -178,25 +205,28 @@ export async function createShoppingListItem(
   const checked = input.checked ? 1 : 0;
   // Check no longer auto-writes pantry; flag stays 0 until batch sync.
   const hasBeenAdded = 0;
-  const unit = input.unit?.trim() || 'pcs';
+  const note = input.amount_note?.trim() || null;
+  const unit = note ? '' : input.unit?.trim() || 'pcs';
+  const quantity = note ? 0 : input.quantity;
 
   await db
     .prepare(
       `INSERT INTO shopping_list_items
-        (id, user_id, name, quantity, unit, checked, ingredient_id, has_been_added_to_pantry, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        (id, user_id, name, quantity, unit, checked, ingredient_id, has_been_added_to_pantry, created_at, updated_at, amount_note)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .bind(
       id,
       userId,
       input.name,
-      String(input.quantity),
+      String(quantity),
       unit,
       checked,
       input.ingredient_id ?? null,
       hasBeenAdded,
       now,
       now,
+      note,
     )
     .run();
 
@@ -239,18 +269,31 @@ export async function mergeAddShoppingListItem(
   db: D1Database,
   userId: string,
   input: ShoppingListItemInput,
-): Promise<{ item: ShoppingListItemRow; merged: boolean }> {
-  // A vague amount ("醬油（少許）", "salt (to taste)") is one unit to buy: 1 pcs, never an
-  // inferred "1 l" / "1 g". The name keeps the note ("salt (to taste)") so the list explains
-  // the 1 pcs; a clean-name row of the same ingredient always wins over it (see below).
+): Promise<{ item: ShoppingListItemRow; merged: boolean; alreadyOnList?: boolean }> {
+  // A vague amount ("醬油（少許）", "salt (to taste)", amount_note, quantity 0 with no unit) never
+  // gets a number. If the ingredient is already on the list (any numeric or vague row) that
+  // row is left UNCHANGED and reported as already on the list; otherwise a number-less row
+  // (quantity 0, unit '', amount_note) is added. The name stays clean.
   const vagueSplit = splitVagueName(input.name.trim());
-  const vagueNote = vagueSplit?.note ?? vagueAmountNote(input.unit) ?? vagueAmountNote(input.quantity);
-  if (vagueNote) {
-    const base = vagueSplit?.base || input.name.trim();
-    input = { ...input, name: nameWithAmountNote(base, vagueNote), quantity: 1, unit: 'pcs' };
-  }
+  const explicitNote = input.amount_note?.trim() || null;
+  const noUnitZero = input.quantity === 0 && !(input.unit ?? '').trim();
+  const vagueNote =
+    vagueSplit?.note ??
+    explicitNote ??
+    vagueAmountNote(input.unit) ??
+    vagueAmountNote(input.quantity) ??
+    (noUnitZero ? 'to taste' : null);
   const isVagueInput = !!vagueNote;
-  const unit = normalizeShoppingUnit(input.unit);
+  if (vagueNote) {
+    input = {
+      ...input,
+      name: vagueSplit?.base || input.name.trim(),
+      quantity: 0,
+      unit: '',
+      amount_note: vagueNote,
+    };
+  }
+  const unit = isVagueInput ? '' : normalizeShoppingUnit(input.unit);
   const canonicalName = canonicalRiceName(input.name);
   if (canonicalName !== input.name) input = { ...input, name: canonicalName };
   const key = canonicalIngredientKey(input.name, input.canonical_en);
@@ -262,13 +305,11 @@ export async function mergeAddShoppingListItem(
     .bind(userId)
     .all<ShoppingListItemRow>();
   const sameKey = (results ?? []).filter((r) => canonicalIngredientKey(r.name) === key);
-  const isVagueRow = (r: ShoppingListItemRow) => !!splitVagueName(r.name)?.base;
   const vagueRows = sameKey.filter(isVagueRow);
   if (isVagueInput) {
-    // Something for this ingredient is already on the list (real or vague): nothing to add.
     const hit = sameKey.find((r) => !isVagueRow(r)) ?? sameKey[0];
-    if (hit) return { item: hit, merged: true };
-    const item = await createShoppingListItem(db, userId, { ...input, unit });
+    if (hit) return { item: hit, merged: true, alreadyOnList: true };
+    const item = await createShoppingListItem(db, userId, input);
     return { item, merged: false };
   }
   const candidates = sameKey
@@ -303,6 +344,7 @@ export async function mergeAddShoppingListItem(
         name: input.name,
         quantity: roundShoppingQuantity(input.quantity, unit),
         unit,
+        amount_note: null,
       });
       if (upgraded) return { item: upgraded, merged: true };
     }
@@ -352,13 +394,20 @@ export async function collapseShoppingDuplicates(
   for (const group of byKey.values()) {
     if (group.length < 2) continue;
     // A vague placeholder ("salt (to taste)") is dropped when a real-quantity row exists.
-    const isVague = (r: ShoppingListItemRow) => !!splitVagueName(r.name)?.base;
+    const isVague = isVagueRow;
     if (group.some((r) => !isVague(r)) && group.some(isVague)) {
       for (const v of group.filter(isVague)) {
         if (await deleteShoppingListItem(db, userId, v.id).then((r) => r.status === 'deleted')) removed += 1;
       }
       group.splice(0, group.length, ...group.filter((r) => !isVague(r)));
       if (group.length < 2) continue;
+    }
+    // Several vague rows of one ingredient collapse to the first.
+    if (group.every(isVague)) {
+      for (const v of group.slice(1)) {
+        if (await deleteShoppingListItem(db, userId, v.id).then((r) => r.status === 'deleted')) removed += 1;
+      }
+      continue;
     }
     // Survivors: one per distinct (non-convertible) unit family, in creation order.
     const survivors: Array<{ row: ShoppingListItemRow; qty: number; unit: string; touched: boolean }> = [];
@@ -466,6 +515,12 @@ export async function updateShoppingListItem(
     const current = await getShoppingListItem(db, userId, id);
     if (!current) return null;
     throw new VersionConflictError(current);
+  }
+  if (patch.amount_note !== undefined) {
+    await db
+      .prepare(`UPDATE shopping_list_items SET amount_note = ? WHERE id = ? AND user_id = ?`)
+      .bind(patch.amount_note, id, userId)
+      .run();
   }
   return getShoppingListItem(db, userId, id);
 }
@@ -730,22 +785,26 @@ export async function syncItemsToPantry(
         ? item.unit.trim()
         : (row.unit ?? 'pcs');
 
-    planPantryMergeAdd(
-      db,
-      userId,
-      pantry,
-      {
-        name: row.name,
-        quantity,
-        unit,
-        ...(row.ingredient_id ? { ingredient_id: row.ingredient_id } : {}),
-      },
-      now,
-      writes,
-    );
+    // A vague row ("to taste") has nothing to put into the pantry: only the flag flips.
+    const vague = isVagueRow(row);
+    if (!vague) {
+      planPantryMergeAdd(
+        db,
+        userId,
+        pantry,
+        {
+          name: row.name,
+          quantity,
+          unit,
+          ...(row.ingredient_id ? { ingredient_id: row.ingredient_id } : {}),
+        },
+        now,
+        writes,
+      );
+    }
 
     // Persist optional qty/unit overrides on the shopping row so unsync matches.
-    if (item.quantity !== undefined || item.unit !== undefined) {
+    if (!vague && (item.quantity !== undefined || item.unit !== undefined)) {
       writes.push(
         db
           .prepare(
@@ -799,17 +858,19 @@ export async function unsyncItemsFromPantry(
       continue;
     }
 
-    planPantryUndo(
-      db,
-      userId,
-      pantry,
-      row.name,
-      quantityFromRow(row.quantity),
-      row.unit ?? 'pcs',
-      row.ingredient_id,
-      now,
-      writes,
-    );
+    if (!isVagueRow(row)) {
+      planPantryUndo(
+        db,
+        userId,
+        pantry,
+        row.name,
+        quantityFromRow(row.quantity),
+        row.unit ?? 'pcs',
+        row.ingredient_id,
+        now,
+        writes,
+      );
+    }
     writes.push(setSyncedFlagStatement(db, userId, id, 0, now));
     row.has_been_added_to_pantry = 0;
     row.updated_at = now;
@@ -852,7 +913,7 @@ export async function subtractIngredientsFromShoppingList(
     )
     .bind(userId)
     .all<ShoppingListItemRow>();
-  const rows = (results ?? []).filter((r) => !splitVagueName(r.name)?.base);
+  const rows = (results ?? []).filter((r) => !isVagueRow(r));
   const left = new Map<string, number>(rows.map((r) => [r.id, quantityFromRow(r.quantity)]));
   const touched = new Set<string>();
   for (const ing of wanted) {

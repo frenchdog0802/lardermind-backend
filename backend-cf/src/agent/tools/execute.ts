@@ -185,7 +185,7 @@ const PLAN_MEALS_MAX = PLAN_MEALS_MAX_ENTRIES;
 /** Serving size stated on planned recipes when preferences do not say. */
 const DEFAULT_SERVINGS = 2;
 
-type ShoppingItem = { name: string; quantity: number; unit: string; canonical_en?: string };
+type ShoppingItem = { name: string; quantity: number; unit: string; canonical_en?: string; amount_note?: string };
 type ShoppingHygiene = {
   items: ShoppingItem[];
   skipped: Array<{ name: string; reason: 'tap_water' }>;
@@ -198,6 +198,11 @@ function shoppingHygiene(input: ShoppingItem[]): ShoppingHygiene {
   for (const item of input) {
     if (isTapWater(item.name)) {
       out.skipped.push({ name: item.name, reason: 'tap_water' });
+      continue;
+    }
+    // Vague items carry no number: nothing to convert or round.
+    if (item.amount_note) {
+      out.items.push(item);
       continue;
     }
     const raw = cookedToRawItem(item.name, item.quantity, item.unit);
@@ -234,7 +239,7 @@ function shortagesToShoppingDetailed(
     });
   }
   const h = shoppingHygiene(wanted);
-  h.items = h.items.map((i) => ({ ...i, quantity: roundKitchenQuantity(i.quantity, i.unit, 'up') }));
+  h.items = h.items.map((i) => (i.amount_note ? i : { ...i, quantity: roundKitchenQuantity(i.quantity, i.unit, 'up') }));
   return h;
 }
 
@@ -359,10 +364,14 @@ async function executeAddMealPlanShortages(
       continue;
     }
     const toAdd = roundKitchenQuantity(remaining, item.unit, 'up');
-    const { item: row, merged } = await mergeAddShoppingListItem(db, userId, {
+    const { item: row, merged, alreadyOnList: onList } = await mergeAddShoppingListItem(db, userId, {
       ...item,
       quantity: toAdd,
     });
+    if (onList) {
+      skipped.push({ name: item.name, reason: 'already_on_list' });
+      continue;
+    }
     if (merged) mergedCount += 1;
     created.push(toShoppingListItemDto(row));
   }
@@ -413,9 +422,13 @@ function asNumber(v: unknown, fallback = 0): number {
   return fallback;
 }
 
-type ListItem = { name: string; quantity: number; unit: string; canonical_en?: string };
+type ListItem = { name: string; quantity: number; unit: string; canonical_en?: string; amount_note?: string };
 
-function itemListFromArgs(args: Record<string, unknown>): ListItem[] {
+/**
+ * `forShopping`: vague items stay number-less (quantity 0, unit '', amount_note, clean name).
+ * Pantry lines keep the 1 pcs convention (the pantry has no place for a note).
+ */
+function itemListFromArgs(args: Record<string, unknown>, forShopping = false): ListItem[] {
   const raw = Array.isArray(args.items) ? args.items : [];
   const out: ListItem[] = [];
   for (const item of raw) {
@@ -427,6 +440,15 @@ function itemListFromArgs(args: Record<string, unknown>): ListItem[] {
     const hint = canonical ? { canonical_en: canonical } : {};
     // "pepper, a pinch" on a shopping/pantry line: one unit to buy, never an invented amount.
     const vague = vagueIngredient(obj);
+    if (forShopping) {
+      const zeroNoUnit = obj.quantity === 0 && !asString(obj.unit).trim();
+      if (vague || zeroNoUnit) {
+        const note = vague?.note ?? 'to taste';
+        const base = splitVagueName(name)?.base || name;
+        out.push({ name: base, quantity: 0, unit: '', amount_note: note, ...hint });
+        continue;
+      }
+    }
     if (vague) {
       // Keep the note on the name ("soy sauce (to taste)") so the list explains the 1 pcs.
       out.push({ name: vague.name, quantity: 1, unit: 'pcs', ...hint });
@@ -1407,20 +1429,25 @@ async function executeToolRaw(
       return executeRemovePantryItems(db, userId, args);
     case 'addItemsToShoppingList': {
       // Shopping quantities round UP so the user never under-buys.
-      const hygiene = shoppingHygiene(itemListFromArgs(args));
-      const items = hygiene.items.map((i) => ({
-        ...i,
-        quantity: roundKitchenQuantity(i.quantity, i.unit, 'up'),
-      }));
+      const hygiene = shoppingHygiene(itemListFromArgs(args, true));
+      const items = hygiene.items.map((i) =>
+        i.amount_note ? i : { ...i, quantity: roundKitchenQuantity(i.quantity, i.unit, 'up') },
+      );
       const before = await shoppingSnapshot(db, userId);
       const created = [];
+      const alreadyOnList: string[] = [];
       let mergedCount = 0;
       for (const item of items) {
-        const { item: row, merged } = await mergeAddShoppingListItem(
+        const { item: row, merged, alreadyOnList: already } = await mergeAddShoppingListItem(
           db,
           userId,
           item,
         );
+        // A vague item whose ingredient is already listed leaves that row unchanged.
+        if (already) {
+          alreadyOnList.push(toShoppingListItemDto(row).name);
+          continue;
+        }
         if (merged) mergedCount += 1;
         created.push(toShoppingListItemDto(row));
       }
@@ -1431,6 +1458,8 @@ async function executeToolRaw(
         content: JSON.stringify({
           items: created,
           ...counts,
+          alreadyOnListCount: alreadyOnList.length,
+          ...(alreadyOnList.length ? { alreadyOnList } : {}),
           ...(hygiene.skipped.length ? { skipped: hygiene.skipped } : {}),
           ...(hygiene.converted.length ? { converted: hygiene.converted } : {}),
           note: SHOPPING_COUNT_NOTE,
@@ -1441,6 +1470,7 @@ async function executeToolRaw(
           itemsAdded: created.length,
           newRows: counts.newRows,
           mergedCount,
+          alreadyOnListCount: alreadyOnList.length,
           previousCount: counts.previousCount,
           totalCount,
         },
@@ -1451,7 +1481,13 @@ async function executeToolRaw(
       const rows = await listShoppingListItems(db, userId);
       const items = rows.map((r) => {
         const d = toShoppingListItemDto(r);
-        return { name: d.name, quantity: d.quantity, unit: d.unit, checked: d.checked };
+        return {
+          name: d.name,
+          quantity: d.quantity,
+          unit: d.unit,
+          checked: d.checked,
+          ...(d.amount_note ? { amount_note: d.amount_note } : {}),
+        };
       });
       return { content: JSON.stringify({ items, totalCount: items.length }) };
     }

@@ -218,18 +218,23 @@ export const COOKING_TOOLS: LlmToolDefinition[] = [
                   minLength: 1,
                   description: 'Item name in the user message language.',
                 },
-                quantity: { type: 'number', exclusiveMinimum: 0 },
+                quantity: { type: 'number', minimum: 0 },
                 unit: {
                   type: 'string',
-                  enum: UNIT_ENUM,
+                  enum: RECIPE_UNIT_ENUM,
                   description: UNIT_RULE,
                 },
                 canonical_en: {
                   type: 'string',
                   description: 'Optional English singular name of the item (egg, tomato, salmon, soy sauce) so the same item in another language merges.',
                 },
+                amount_note: {
+                  type: 'string',
+                  description:
+                    "Vague amount ('to taste', '少許', 'a pinch'): omit quantity and unit; listed without a number. NEVER invent one.",
+                },
               },
-              required: ['name', 'quantity'],
+              required: ['name'],
             },
           },
         },

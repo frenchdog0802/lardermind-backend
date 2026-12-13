@@ -71,14 +71,14 @@ describe('vague amounts', () => {
     expect(week.weekShortages.map((s) => s.name)).toEqual(['beef']);
   });
 
-  it('shopping add of a vague item adds one unit to buy, not a converted amount', async () => {
+  it('shopping add of a vague item adds a number-less row, not a converted amount', async () => {
     const { db } = setup();
     const args = { items: [{ name: 'black pepper', quantity: 1, unit: 'tsp', amount_note: 'a pinch' }] };
     const [call] = await normalizeToolCallArgs(db, U, [{ name: 'addItemsToShoppingList', arguments: args }]);
     await executeTool(db, U, 'addItemsToShoppingList', call!.arguments);
     const rows = await listShoppingListItems(db, U);
     expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({ name: 'black pepper (a pinch)', quantity: '1', unit: 'pcs' });
+    expect(rows[0]).toMatchObject({ name: 'black pepper', quantity: '0', unit: '', amount_note: 'a pinch' });
   });
 
   it('strips fabricated conversion notes from replies', () => {

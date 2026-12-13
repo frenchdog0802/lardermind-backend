@@ -19,6 +19,7 @@ import {
   listHistoryPage,
   listSessions,
   listSessionsPage,
+  repairPlaceholderTitles,
   localizeSessionTitle,
   pendingInterruptForHistory,
   pendingInterruptFromSession,
@@ -67,9 +68,11 @@ chatRoutes.get('/api/chat/sessions', async (c) => {
   const lang = normalizeChatLanguage(c.req.query('language'));
   if (page.value) {
     const { sessions, hasMore, nextBefore } = await listSessionsPage(c.env.DB, userId, page.value);
+    await repairPlaceholderTitles(c.env.DB, userId, sessions);
     return c.json(ok({ sessions: sessions.map((s) => localizeSessionTitle(s, lang)), hasMore, nextBefore }));
   }
   const sessions = await listSessions(c.env.DB, userId);
+  await repairPlaceholderTitles(c.env.DB, userId, sessions);
   return c.json(ok({ sessions: sessions.map((s) => localizeSessionTitle(s, lang)) }));
 });
 
@@ -258,11 +261,26 @@ chatRoutes.post('/api/chat/send', async (c) => {
   }
 
   if (turn.kind === 'interrupt') {
+    // A turn that stops for approval still names the session (from the user's message).
+    let interruptTitle: string | undefined;
+    try {
+      const titled = await maybeAutoTitleSession({
+        env: c.env,
+        db: c.env.DB,
+        userId,
+        sessionId,
+        userMessage: body.message.trim(),
+      });
+      if (titled) interruptTitle = titled.title;
+    } catch {
+      // Title failures must not block the chat turn.
+    }
     return c.json(
       ok({
         type: 'interrupt',
         message: turn.message,
         data: turn.data,
+        ...(interruptTitle ? { title: interruptTitle } : {}),
       }),
     );
   }
@@ -323,21 +341,13 @@ chatRoutes.post('/api/chat/resume', async (c) => {
     return c.json(fail('Unexpected resume state', ErrorCodes.INTERNAL), 500);
   }
 
-  const resumeTitle = t(
-    body.decision === 'approve' ? 'approvedUpdates' : 'rejectedUpdates',
-    normalizeChatLanguage(body.language) ?? 'en',
-  );
+  // Approval never names the session: a placeholder title is derived from the first user message.
   let autoTitle: string | undefined;
   try {
-    const titled = await maybeAutoTitleSession({
-      env: c.env,
-      db: c.env.DB,
-      userId,
-      sessionId: body.sessionId,
-      userMessage: resumeTitle,
-      fixedTitle: resumeTitle,
-    });
-    if (titled) autoTitle = titled.title;
+    const [repaired] = await repairPlaceholderTitles(c.env.DB, userId, [
+      { id: body.sessionId, title: session.title },
+    ]);
+    if (repaired && repaired.title !== session.title) autoTitle = repaired.title;
   } catch {
     // Title failures must not block resume.
   }

@@ -1,4 +1,4 @@
-import { t, type ChatLanguage } from '../agent/language';
+import { t, CHAT_LANGUAGES, type ChatLanguage } from '../agent/language';
 import { nowUnixSeconds } from '../lib/time';
 import { TOOLS_RUN_KEY, dataSourcesNote, parseToolsRun, wrapInternalNotes } from '../agent/tool-runs';
 
@@ -12,6 +12,56 @@ export const DEFAULT_CHAT_TITLE = 'New chat';
 export function localizeSessionTitle<T extends { title: string }>(session: T, language?: ChatLanguage): T {
   if (!language || session.title !== DEFAULT_CHAT_TITLE) return session;
   return { ...session, title: t('newChat', language) };
+}
+
+const SESSION_TITLE_MAX = 40;
+
+/** Titles that are placeholders (default / approval outcomes), in every reply language. */
+const PLACEHOLDER_TITLES: ReadonlySet<string> = new Set(
+  [DEFAULT_CHAT_TITLE, ...CHAT_LANGUAGES.flatMap((l) => [t('newChat', l), t('approvedUpdates', l), t('rejectedUpdates', l)])].map((x) =>
+    x.trim().toLowerCase(),
+  ),
+);
+
+export function isPlaceholderTitle(title: string | null | undefined): boolean {
+  return PLACEHOLDER_TITLES.has((title ?? '').trim().toLowerCase());
+}
+
+/** Session title from the first user message: one line, ~40 chars. */
+export function titleFromUserMessage(message: string): string | null {
+  const one = message.replace(/\s+/g, ' ').trim();
+  if (!one) return null;
+  return one.length <= SESSION_TITLE_MAX ? one : `${one.slice(0, SESSION_TITLE_MAX - 1).trim()}…`;
+}
+
+/**
+ * Sessions whose title is still a placeholder ('New chat', 'Approved kitchen updates', ... in any
+ * locale) get a title from their first user message when one exists. Persisted without touching
+ * updated_at (ordering of Recents does not change). Never replaces a real title.
+ */
+export async function repairPlaceholderTitles<T extends { id: string; title: string }>(
+  db: D1Database,
+  userId: string,
+  sessions: T[],
+): Promise<T[]> {
+  for (const s of sessions) {
+    if (!isPlaceholderTitle(s.title)) continue;
+    const first = await db
+      .prepare(
+        `SELECT content FROM ai_messages WHERE user_id = ? AND session_id = ? AND role = 'user'
+         ORDER BY created_at ASC, rowid ASC LIMIT 1`,
+      )
+      .bind(userId, s.id)
+      .first<{ content: string }>();
+    const title = first ? titleFromUserMessage(first.content) : null;
+    if (!title || isPlaceholderTitle(title)) continue;
+    await db
+      .prepare(`UPDATE chat_sessions SET title = ? WHERE id = ? AND user_id = ?`)
+      .bind(title, s.id, userId)
+      .run();
+    s.title = title;
+  }
+  return sessions;
 }
 
 export type ChatSessionRow = {

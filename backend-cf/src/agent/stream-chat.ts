@@ -104,6 +104,20 @@ export function streamCookingChat(env: Env, input: StreamChatInput): Response {
       }
 
       if (turn.kind === 'interrupt') {
+        try {
+          const titled = await maybeAutoTitleSession({
+            env,
+            db: env.DB,
+            userId: input.userId,
+            sessionId: input.sessionId,
+            userMessage: input.message,
+          });
+          if (titled) {
+            await writeEvent('session_title', JSON.stringify({ sessionId: input.sessionId, title: titled.title }));
+          }
+        } catch {
+          // Title failures must not block the chat turn.
+        }
         await writeEvent(
           'interrupt',
           JSON.stringify({
