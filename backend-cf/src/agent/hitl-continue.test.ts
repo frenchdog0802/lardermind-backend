@@ -149,7 +149,8 @@ describe('multi-step planning continues after approval', () => {
     expect(result.kind).toBe('complete');
     if (result.kind !== 'complete') return;
     expect(result.response.type).toBe('interrupt');
-    expect(result.response.message).toBe('Recipes saved. Scheduling them now.');
+    expect(result.response.message).not.toContain('Scheduling them now');
+    expect(result.response.message.length).toBeGreaterThan(0);
     const data = result.response.data as {
       interruptId: string;
       pendingTools: Array<{ name: string }>;

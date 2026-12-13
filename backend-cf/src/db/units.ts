@@ -522,6 +522,8 @@ export function vagueIngredient(raw: {
   const explicit = typeof raw.amount_note === 'string' ? raw.amount_note.trim() : '';
   const note =
     split?.note ??
+    // An explicit amount_note wins over any quantity/unit that came with it.
+    (explicit || null) ??
     vagueAmountNote(raw.unit) ??
     vagueAmountNote(raw.quantity) ??
     vagueAmountNote(explicit) ??

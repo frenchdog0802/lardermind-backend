@@ -317,12 +317,24 @@ const NARRATION_PATTERNS: RegExp[] = [
   /^(?:primero,?\s+|ahora,?\s+)?(?:voy a|déjame|dejame|permíteme)\s+(?:primero\s+)?(?:encontrar|buscar|abrir|sacar|traer)\b/i,
   /^(?:zuerst,?\s+|jetzt,?\s+|dann,?\s+)?(?:ich suche|ich finde|ich öffne|ich hole|lass mich)\b[^.!?\n]{0,60}\b(?:suchen|finden|öffnen|holen|raus|heraus|nach)\b/i,
   /^(?:まず(?:は)?|それでは|では|次に)?[、,]?[^。！？\n]{0,30}(?:を|の)(?:探|検索|開)(?:して)?(?:みます|します|いたします|しますね)/,
+  // Pre-action / retry / internals narration (any position). en:
+  /^["“”']?that recipe["“”']?\s+doesn['’]t point to\b/i,
+  /,\s*so i['’]ll\s+(?:get|pull|read|open|fetch|check|look|find|list|load)\b/i,
+  /^the (?:schema|error|validation|tool|arguments?|parameters?)\b/i,
+  /\b(?:the )?schema\b|\bvalidation\b|\bretry(?:ing)?\b|\bre-?submit|\bparameters?\b|\b(?:createRecipe|updateRecipe|planMeals|listMyRecipes|getRecipeDetails|addItemsToShoppingList|addPantryItems|updatePantryItems|getShoppingList)\b/i,
+  /^the app (?:stored|saved|converted|recorded)\b|\bits own conversions?\b/i,
+  // zh
+  /^(?:使用者|用戶|用户)(?:沒有|没有|未)/,
+  /^(?:我先|我會先|我会先|我修正|我已修正|我重新|我再試|我再试|我將|我将|我預設|我预设)/,
+  /^(?:只有一道|只有一個|只有一个|直接讀取|直接读取|偏好無特殊|偏好无特殊|庫存是空的|库存是空的)/,
+  /(?:參數|参数|schema|驗證|验证|重新送出|重試|重试)/i,
+  /存檔後的.{0,30}(?:明確的量|以.{0,6}記錄)|存档后的.{0,30}(?:明确的量|以.{0,6}记录)/,
 ];
 
 /** True for a sentence that only announces a lookup ("I'll find the recipe first."). */
 export function looksLikeNarration(sentence: string): boolean {
   const t = sentence.trim();
-  return t.length > 0 && t.length <= 160 && NARRATION_PATTERNS.some((re) => re.test(t));
+  return t.length > 0 && t.length <= 200 && NARRATION_PATTERNS.some((re) => re.test(t));
 }
 
 /**
@@ -457,9 +469,19 @@ export function stripLeadingMeta(text: string): string {
 export function cleanModelSegments(text: string, language: ChatLanguage = 'en'): string {
   return text
     .split(/\n\s*\n/)
+    .filter((seg) => !isNarrationParagraph(seg))
     .map((seg) => cleanModelText(seg, language))
     .filter((seg) => seg.length > 0)
     .join('\n\n');
+}
+
+/** A short paragraph that opens with "I'll / I will / Let me / First, I" is pre-action narration. */
+const NARRATION_PARAGRAPH_START =
+  /^(?:(?:ok(?:ay)?|alright|so|now|first|next|then)[,!.]?\s+)*(?:i['’]ll|i will|let me|first,? i|i['’]m going to)\b/i;
+
+function isNarrationParagraph(seg: string): boolean {
+  const t = seg.trim();
+  return t.length > 0 && t.length <= 200 && NARRATION_PARAGRAPH_START.test(t) && !/\b(?:let me know)\b/i.test(t);
 }
 
 /** Full cleanup of model-written reply text: leaked notes, then leading meta/narration. */

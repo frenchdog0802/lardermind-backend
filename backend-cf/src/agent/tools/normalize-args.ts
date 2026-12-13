@@ -122,6 +122,20 @@ export function foldPlanSlots(entries: unknown[]): { entries: unknown[]; merged:
   return { entries: entries.map((e, i) => replace.get(i) ?? e).filter((_, i) => !drop.has(i)), merged };
 }
 
+/** Vague amounts stay vague (quantity 0, unit '', note kept); the number is dropped. */
+function normalizeVagueIngredients(raw: unknown): { ingredients?: unknown[] } {
+  if (!Array.isArray(raw)) return {};
+  return {
+    ingredients: raw.map((r) => {
+      const ing = asRecord(r);
+      const vague = ing ? vagueIngredient(ing) : null;
+      return ing && vague
+        ? { ...ing, name: vague.name, quantity: 0, unit: '', amount_note: vague.note }
+        : r;
+    }),
+  };
+}
+
 function normalizePlanMealEntries(meals: unknown[]): { meals: unknown[]; merged: PlanFoldNote[] } {
   const seen = new Set<string>();
   const out: unknown[] = [];
@@ -135,7 +149,7 @@ function normalizePlanMealEntries(meals: unknown[]): { meals: unknown[]; merged:
     const key = `${entry.serving_date}|${entry.meal_type}|${meal_name.toLowerCase()}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    out.push({ ...entry, meal_name });
+    out.push({ ...entry, meal_name, ...normalizeVagueIngredients(entry.ingredients) });
   }
   const folded = foldPlanSlots(out);
   return { meals: folded.entries, merged: folded.merged };
@@ -231,8 +245,7 @@ export async function normalizeToolCallArgs<T extends ToolCallLike>(
             // Vague amounts stay vague: the card and the save show "黑胡椒（少許）", no number.
             const vague = vagueIngredient(ing);
             if (vague) {
-              const { amount_note: _note, ...rest } = ing;
-              return { ...rest, name: vague.name, quantity: 0, unit: '' };
+              return { ...ing, name: vague.name, quantity: 0, unit: '', amount_note: vague.note };
             }
             return {
               ...ing,

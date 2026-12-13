@@ -3,6 +3,8 @@ import { APP_UNITS } from '../../db/units';
 
 /** The only units the app understands; tools map anything else onto these. */
 const UNIT_ENUM = [...APP_UNITS];
+/** Recipe/plan ingredients may carry unit '' (vague amount saved as such). */
+const RECIPE_UNIT_ENUM = ['', ...APP_UNITS];
 /** YYYY-MM-DD (shape only; written without backslashes so it survives JSON tooling). */
 export const DATE_PATTERN = '^[0-9]{4}-[0-9]{2}-[0-9]{2}$';
 export const MEAL_TYPES = ['breakfast', 'lunch', 'dinner', 'snack'];
@@ -265,7 +267,7 @@ export const COOKING_TOOLS: LlmToolDefinition[] = [
                 },
                 unit: {
                   type: 'string',
-                  enum: UNIT_ENUM,
+                  enum: RECIPE_UNIT_ENUM,
                   description: `Unit from the recipe text (cup and tbsp stay cup/tbsp; do not convert to ml). ${UNIT_RULE}`,
                 },
               },
@@ -309,7 +311,7 @@ export const COOKING_TOOLS: LlmToolDefinition[] = [
                 },
                 unit: {
                   type: 'string',
-                  enum: UNIT_ENUM,
+                  enum: RECIPE_UNIT_ENUM,
                   description: `Unit from the recipe text (do not convert cups/tbsp to ml). ${UNIT_RULE}`,
                 },
               },
@@ -396,7 +398,7 @@ export const COOKING_TOOLS: LlmToolDefinition[] = [
                     properties: {
                       name: { type: 'string' },
                       quantity: { type: 'number' },
-                      unit: { type: 'string', enum: UNIT_ENUM },
+                      unit: { type: 'string', enum: RECIPE_UNIT_ENUM },
                       amount_note: {
                         type: 'string',
                         description:

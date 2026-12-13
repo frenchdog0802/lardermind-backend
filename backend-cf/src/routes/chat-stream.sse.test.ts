@@ -110,7 +110,7 @@ describe('POST /api/chat/stream (real token streaming)', () => {
 
     expect(names[0]).toBe('session');
     const tokens = events.filter((e) => e.event === 'token').map((e) => JSON.parse(e.data) as string);
-    expect(tokens).toEqual(['Hello ', 'there, ', 'chef!']);
+    expect(tokens).toEqual(['Hello there, chef!']);
     const doneIdx = names.indexOf('done');
     expect(doneIdx).toBeGreaterThan(names.lastIndexOf('token'));
     expect(names).not.toContain('reset');
@@ -123,7 +123,7 @@ describe('POST /api/chat/stream (real token streaming)', () => {
     expect(tokens.join('')).toBe(done.message as string);
   });
 
-  it('tool round: pre-tool text is kept (no reset), separator streamed, done + history start with it', async () => {
+  it('tool round: pre-tool narration is dropped (no reset); only the final round is shown', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => {});
     const { post, sqlite } = setup();
     const { bodies } = mockAnthropic([
@@ -141,10 +141,10 @@ describe('POST /api/chat/stream (real token streaming)', () => {
     expect(events.filter((e) => e.event === 'status' && JSON.parse(e.data).tool === 'listPantry')).toHaveLength(1);
 
     const tokens = events.filter((e) => e.event === 'token').map((e) => JSON.parse(e.data) as string);
-    expect(tokens).toEqual(['Sure, one ', 'moment.', '\n\n', 'Your pantry ', 'is empty.']);
+    expect(tokens).toEqual(['Your pantry is empty.']);
 
     const done = JSON.parse(events.find((e) => e.event === 'done')!.data) as { message: string; type: string };
-    expect(done.message).toBe('Sure, one moment.\n\nYour pantry is empty.');
+    expect(done.message).toBe('Your pantry is empty.');
     expect(done.message).toBe(tokens.join(''));
     expect(names.indexOf('done')).toBeGreaterThan(names.lastIndexOf('token'));
 
@@ -158,7 +158,7 @@ describe('POST /api/chat/stream (real token streaming)', () => {
     expect(msgs.at(-1)!.content[0]).toMatchObject({ type: 'tool_result', tool_use_id: 'tu_1' });
   });
 
-  it('replays the captured plan sequence: pre-tool text + 3 tools + long final, no reset, nothing lost', async () => {
+  it('replays the captured plan sequence: pre-tool text is dropped, 3 tools + long final, no reset', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => {});
     const { post, sqlite } = setup();
     const pre = "Great, a weekly plan coming up: gathering your preferences, pantry, and saved recipes...";
@@ -178,10 +178,9 @@ describe('POST /api/chat/stream (real token streaming)', () => {
     const names = events.map((e) => e.event);
     expect(names).not.toContain('reset');
     const tokens = events.filter((e) => e.event === 'token').map((e) => JSON.parse(e.data) as string);
-    expect(tokens.filter((t) => t === '\n\n')).toHaveLength(1);
+    expect(tokens.filter((t) => t === '\n\n')).toHaveLength(0);
     const done = JSON.parse(events.find((e) => e.event === 'done')!.data) as { message: string };
-    expect(done.message.startsWith(pre)).toBe(true);
-    expect(done.message).toBe(`${pre}\n\n${final}`);
+    expect(done.message).toBe(final);
     const row = sqlite.prepare(`SELECT content FROM ai_messages WHERE role = 'assistant'`).get() as { content: string };
     expect(row.content).toBe(done.message);
   });
@@ -205,7 +204,7 @@ describe('POST /api/chat/stream (real token streaming)', () => {
     expect(row.content).toBe('Your pantry is empty.');
   });
 
-  it('mutating tool: status then interrupt (no reset, no done); interrupt message keeps the pre-tool text', async () => {
+  it('mutating tool: status then interrupt (no reset, no done); interrupt message is only the fixed approval sentence', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => {});
     const { post, sqlite } = setup();
     mockAnthropic([
@@ -232,7 +231,8 @@ describe('POST /api/chat/stream (real token streaming)', () => {
     };
     expect(interrupt.type).toBe('interrupt');
     expect(interrupt.data.pendingTools).toHaveLength(1);
-    expect(interrupt.message.startsWith('Sure, adding eggs.')).toBe(true);
+    expect(interrupt.message).not.toContain('Sure, adding eggs.');
+    expect(interrupt.message.length).toBeGreaterThan(0);
     const row = sqlite.prepare(`SELECT content FROM ai_messages WHERE role = 'assistant'`).get() as { content: string };
     expect(row.content).toBe(interrupt.message);
   });

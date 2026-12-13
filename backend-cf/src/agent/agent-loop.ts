@@ -469,7 +469,13 @@ async function runToolLoop(
         ...turn.response,
         message: guardState.replaced
           ? turn.response.message
-          : scrubFieldNames(mergeStreamedText(streamed, turn.response.message), options.language ?? 'en'),
+          : scrubFieldNames(
+              cleanModelSegments(
+                mergeStreamedText(streamed, turn.response.message),
+                options.language ?? 'en',
+              ) || mergeStreamedText(streamed, turn.response.message),
+              options.language ?? 'en',
+            ),
       },
     };
   }
@@ -545,7 +551,8 @@ async function runToolLoopInner(
   for (let round = 0; round < maxRounds; round++) {
     // Streamed text is never discarded. When this round streams after earlier text
     // (pre-tool text, a nudge draft, a failed partial stream) it starts with a separator token.
-    let needSeparator = streamedAny;
+    // Text is buffered per round: only the FINAL round (no tool calls) is shown to the user.
+    let roundText = '';
     const noteFilter = new LeakedNoteStreamFilter();
     const metaFilter = new LeadingMetaStreamFilter();
     // Lookup announcements anywhere in the text (e.g. right before a tool call).
@@ -574,41 +581,36 @@ async function runToolLoopInner(
             onTextDelta: (raw: string) => {
               // Hold back anything that may be the start of an internal bookkeeping note.
               const text = fieldFilter.push(narrationFilter.push(metaFilter.push(noteFilter.push(raw))));
-              if (!text) return;
-              if (needSeparator) {
-                needSeparator = false;
-                hooks.onTextDelta?.('\n\n');
-              }
-              streamedAny = true;
-              hooks.onTextDelta?.(text);
+              if (text) roundText += text;
             },
-            // Mid-stream provider failure: keep the partial text, the fallback text
-            // follows after a separator.
+            // Mid-stream provider failure: the partial text of this round is dropped.
             onTextReset: () => {
+              roundText = '';
               noteFilter.reset();
               metaFilter.reset();
               narrationFilter.reset();
               fieldFilter.reset();
-              needSeparator = streamedAny;
             },
           }
         : {}),
     });
     toolChoice = 'auto';
     {
-      // End of the round: release any held-back opening that turned out not to be meta.
+      // End of the round: collect any held-back opening that turned out not to be meta.
       const rest = hooks?.onTextDelta
         ? fieldFilter.push(narrationFilter.push(metaFilter.flush()) + narrationFilter.flush()) + fieldFilter.flush()
         : '';
-      if (rest) {
-        if (needSeparator) {
-          needSeparator = false;
-          hooks?.onTextDelta?.('\n\n');
-        }
-        streamedAny = true;
-        hooks?.onTextDelta?.(rest);
-      }
+      if (rest) roundText += rest;
     }
+
+    // Narration before/between tool calls ("I'll look that up", retries) is never shown.
+    const emitFinalRound = () => {
+      const clean = cleanModelSegments(roundText, language);
+      if (clean && hooks?.onTextDelta) {
+        streamedAny = true;
+        hooks.onTextDelta(clean);
+      }
+    };
 
     if (result.toolCalls.length === 0) {
       if (mutatingIntent && cardEvents.length === 0) {
@@ -620,6 +622,7 @@ async function runToolLoopInner(
         }
         // Prefer drafted text for false-positive mutation intent (planning replies).
         // Hard-fallback when empty or when the model falsely claims a write succeeded.
+        emitFinalRound();
         const drafted = cleanModelText(result.content, language);
         const message =
           !drafted || looksLikeFalseMutationSuccess(drafted)
@@ -644,6 +647,7 @@ async function runToolLoopInner(
         { challenged, forced, language },
       );
       if (guarded.replaced && options.guardState) options.guardState.replaced = true;
+      if (!guarded.replaced) emitFinalRound();
       const text = guarded.text;
       const card = aggregateCard(cardEvents);
       return {
@@ -845,10 +849,10 @@ async function continueAfterApproval(
         language,
         profile,
       };
-      const drafted = cleanModelText(result.content, language);
+      // Only the fixed localized approval sentence: model text beside a tool call is narration.
       return {
         kind: 'interrupt',
-        message: drafted || t('approvalNeeded', language),
+        message: t('approvalNeeded', language),
         pending,
         priorCard: aggregateCard(cardEvents),
       };
