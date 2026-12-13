@@ -112,7 +112,7 @@ describe('buildCookingAssistantSystemPrompt', () => {
 
   it('planning rules kept in the prompt: save every dish, one definite dish, shortages, guests', () => {
     const p = prompt();
-    expect(p).toMatch(/none dropped, merged or substituted/);
+    expect(p).toMatch(/none dropped or substituted/);
     expect(p).toMatch(/never "X or Y"/);
     expect(p).toMatch(/getMealPlanAvailability/);
     expect(p).toMatch(/addMealPlanShortagesToShoppingList/);
@@ -136,7 +136,7 @@ describe('buildCookingAssistantSystemPrompt', () => {
   });
 
   it('is much shorter than the previous prompt', () => {
-    expect(COOKING_ASSISTANT_SYSTEM_PROMPT.split(/\s+/).length).toBeLessThan(1280);
+    expect(COOKING_ASSISTANT_SYSTEM_PROMPT.split(/\s+/).length).toBeLessThan(1300);
   });
 });
 
@@ -147,7 +147,7 @@ describe('tool descriptions carry the tool facts moved out of the prompt', () =>
     expect(d).toMatch(/tell the user you are capping/);
     expect(d).toMatch(/existingInSlot/);
     expect(d).toMatch(/duplicates were kept and nothing was overwritten/);
-    expect(d).toMatch(/one entry per dish \(main, side, soup\) with the same serving_date and meal_type/);
+    expect(d).toMatch(/one entry per meal slot/i);
     expect(toolDescription('addRecipeToMenu')).toMatch(/at least one/);
   });
 

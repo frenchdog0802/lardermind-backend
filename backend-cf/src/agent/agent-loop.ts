@@ -26,6 +26,7 @@ import {
   type HitlToolResult,
   type PendingInterrupt,
 } from '../db/chat';
+import { FieldNameStreamFilter, scrubFieldNames } from './field-names';
 import { findUserById } from '../db/users';
 import { resolveEntitlement } from '../db/subscriptions';
 import {
@@ -317,11 +318,11 @@ export async function guardReplyText(
   text: string,
   complete: CompleteChatFn,
   profile: LlmProfile = 'chat',
-  challenge: { challenged?: boolean; forced?: ForcedRead | null } = {},
+  challenge: { challenged?: boolean; forced?: ForcedRead | null; language?: ChatLanguage } = {},
 ): Promise<{ text: string; replaced: boolean }> {
   const forced = challenge.forced ?? null;
   const fallback = 'Sorry, I could not generate a reply. Please try again.';
-  const cleaned = cleanModelText(text) || (forced ? forced.template : fallback);
+  const cleaned = cleanModelText(text, challenge.language) || (forced ? forced.template : fallback);
   if (!looksLikeSelfRetraction(cleaned) || !(challenge.challenged || historyHasEvidence(messages))) {
     return { text: cleaned, replaced: false };
   }
@@ -338,7 +339,7 @@ export async function guardReplyText(
         },
       ],
     });
-    retried = cleanModelText(retry.content ?? '');
+    retried = cleanModelText(retry.content ?? '', challenge.language);
     if (retried && !looksLikeSelfRetraction(retried)) return { text: retried, replaced: true };
   } catch {
     // fall through to the deterministic cleanup
@@ -359,6 +360,7 @@ async function finalizeText(
   cardEvents: ToolCardEvent[],
   complete: CompleteChatFn,
   profile: LlmProfile = 'chat',
+  language: ChatLanguage = 'en',
 ): Promise<ChatResponsePayload> {
   // If last turn already produced assistant text with no tools, use it.
   // Otherwise ask once more without forcing tools for a wrap-up.
@@ -388,7 +390,7 @@ async function finalizeText(
       wrap.content.trim() ||
       'Done. Let me know if you need anything else.';
   }
-  text = (await guardReplyText(env, messages, text, complete, profile)).text;
+  text = (await guardReplyText(env, messages, text, complete, profile, { language })).text;
 
   const card = aggregateCard(cardEvents);
   return {
@@ -466,13 +468,13 @@ async function runToolLoop(
         ...turn.response,
         message: guardState.replaced
           ? turn.response.message
-          : mergeStreamedText(streamed, turn.response.message),
+          : scrubFieldNames(mergeStreamedText(streamed, turn.response.message), options.language ?? 'en'),
       },
     };
   }
   if (turn.kind === 'interrupt') {
-    const merged = cleanModelSegments(mergeStreamedText(streamed, turn.message));
-    return { ...turn, message: merged || turn.message };
+    const merged = cleanModelSegments(mergeStreamedText(streamed, turn.message), options.language ?? 'en');
+    return { ...turn, message: merged || t('approvalNeeded', options.language ?? 'en') };
   }
   return turn;
 }
@@ -545,6 +547,7 @@ async function runToolLoopInner(
     let needSeparator = streamedAny;
     const noteFilter = new LeakedNoteStreamFilter();
     const metaFilter = new LeadingMetaStreamFilter();
+    const fieldFilter = new FieldNameStreamFilter(language);
     // Status messages already sent early (tool_use block start), so they are not repeated.
     const earlyStatus = new Set<string>();
     const result = await complete({
@@ -567,7 +570,7 @@ async function runToolLoopInner(
         ? {
             onTextDelta: (raw: string) => {
               // Hold back anything that may be the start of an internal bookkeeping note.
-              const text = metaFilter.push(noteFilter.push(raw));
+              const text = fieldFilter.push(metaFilter.push(noteFilter.push(raw)));
               if (!text) return;
               if (needSeparator) {
                 needSeparator = false;
@@ -581,6 +584,7 @@ async function runToolLoopInner(
             onTextReset: () => {
               noteFilter.reset();
               metaFilter.reset();
+              fieldFilter.reset();
               needSeparator = streamedAny;
             },
           }
@@ -589,7 +593,7 @@ async function runToolLoopInner(
     toolChoice = 'auto';
     {
       // End of the round: release any held-back opening that turned out not to be meta.
-      const rest = hooks?.onTextDelta ? metaFilter.flush() : '';
+      const rest = hooks?.onTextDelta ? fieldFilter.push(metaFilter.flush()) + fieldFilter.flush() : '';
       if (rest) {
         if (needSeparator) {
           needSeparator = false;
@@ -610,7 +614,7 @@ async function runToolLoopInner(
         }
         // Prefer drafted text for false-positive mutation intent (planning replies).
         // Hard-fallback when empty or when the model falsely claims a write succeeded.
-        const drafted = cleanModelText(result.content);
+        const drafted = cleanModelText(result.content, language);
         const message =
           !drafted || looksLikeFalseMutationSuccess(drafted)
             ? MUTATION_NO_TOOL_FALLBACK
@@ -631,7 +635,7 @@ async function runToolLoopInner(
         result.content.trim() || 'Sorry, I could not generate a reply. Please try again.',
         complete,
         profile,
-        { challenged, forced },
+        { challenged, forced, language },
       );
       if (guarded.replaced && options.guardState) options.guardState.replaced = true;
       const text = guarded.text;
@@ -794,6 +798,7 @@ async function continueAfterApproval(
           result.content.trim() || 'Done. Let me know if you need anything else.',
           complete,
           profile,
+          { language },
         )
       ).text;
       const card = aggregateCard(cardEvents);
@@ -834,7 +839,7 @@ async function continueAfterApproval(
         language,
         profile,
       };
-      const drafted = cleanModelText(result.content);
+      const drafted = cleanModelText(result.content, language);
       return {
         kind: 'interrupt',
         message: drafted || t('approvalNeeded', language),
@@ -1548,6 +1553,7 @@ export async function resumeAgentTurn(
           cardEvents,
           complete,
           pending.profile ?? 'chat',
+          pendingLanguage(pending, input.language),
         );
       }
       if (decision === 'reject' && response.type !== 'text') {

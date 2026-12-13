@@ -388,6 +388,25 @@ export function isTapWater(name: string | null | undefined): boolean {
   return n !== '' && (TAP_WATER_EN.test(n) || TAP_WATER_ZH.test(n));
 }
 
+const RICE_ALIASES = [
+  '米', '白米', '白米飯', '白米饭', '白飯', '白饭', '米飯', '米饭', '飯', '饭', 'rice', 'white rice',
+  'plain rice', 'steamed rice', 'cooked rice', 'uncooked rice', 'raw rice',
+];
+const RICE_ALIAS_SET = new Set(RICE_ALIASES);
+
+/** One shopping name for plain white rice: "米" for Chinese names, "rice" otherwise. Other rices stay. */
+export function canonicalRiceName(name: string): string {
+  const n = name.normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ');
+  if (!RICE_ALIAS_SET.has(n)) return name;
+  return /[\u3400-\u9fff]/.test(n) ? '米' : 'rice';
+}
+
+/** Every stored spelling that canonicalRiceName folds into `canonical` ('米' / 'rice'). */
+export function riceAliasesFor(canonical: string): string[] {
+  const zh = canonical === '米';
+  return RICE_ALIASES.filter((a) => /[\u3400-\u9fff]/.test(a) === zh);
+}
+
 const COOKED_RICE_ZH = /^(?:白飯|米飯|熟飯|白饭|米饭|熟饭|飯|饭)$/;
 
 /**

@@ -65,6 +65,8 @@ const DAYS = ['2026-11-23', '2026-11-24', '2026-11-25', '2026-11-26', '2026-11-2
 const MAINS = ['Braised Pork', 'Tomato Egg Stir-fry', 'Steamed Fish', 'Chicken Curry', 'Mapo Tofu'];
 const SIDES = ['Garlic Spinach', 'Stir-fried Cabbage', 'Blanched Bok Choy', 'Roasted Broccoli', 'Cucumber Salad'];
 
+const FOLDED = MAINS.map((m, i) => `${m} + ${SIDES[i]}`);
+
 function lastToolJson(messages: LlmMessage[], name: string): Record<string, unknown> {
   const tool = [...messages].reverse().find((m) => m.role === 'tool' && m.name === name);
   return JSON.parse(String(tool?.content ?? '{}'));
@@ -122,7 +124,7 @@ describe('regression: 5 dinners x (main + side) are all scheduled and reported t
       // After the planMeals approval: summarise from the ledger.
       (messages) => {
         ledgerSeen = lastToolJson(messages, 'planMeals');
-        return text('Scheduled all 10 dishes (main + side for each of the 5 dinners).');
+        return text('Scheduled the 5 dinners (side folded into each main).');
       },
     ]);
     const deps = { completeChat: llm.complete };
@@ -178,10 +180,11 @@ describe('regression: 5 dinners x (main + side) are all scheduled and reported t
     expect(pending?.toolCalls).toHaveLength(1);
     expect(pending?.toolCalls[0]?.id).toBe('p2');
     const approvedMeals = pending?.toolCalls[0]?.arguments.meals as unknown[];
-    expect(approvedMeals).toHaveLength(10);
+    // Dinner-only multi-day plan: one calendar entry per day (sides folded into the main dish).
+    expect(approvedMeals).toHaveLength(5);
     const summary = String(pending?.pendingTools[0]?.argsSummary);
-    expect(summary.startsWith('10 meals (2026-11-23…2026-11-27): ')).toBe(true);
-    for (let i = 0; i < 5; i++) expect(summary).toContain(`${DAYS[i]} ${MAINS[i]}, ${SIDES[i]}`);
+    expect(summary.startsWith('5 meals (2026-11-23…2026-11-27): ')).toBe(true);
+    for (let i = 0; i < 5; i++) expect(summary).toContain(`${DAYS[i]} ${FOLDED[i]}`);
     expect(await listMealPlans(db, U)).toHaveLength(0);
 
     const t4 = await resumeAgentTurn(
@@ -197,25 +200,25 @@ describe('regression: 5 dinners x (main + side) are all scheduled and reported t
     expect(t4.kind).toBe('complete');
     if (t4.kind !== 'complete') return;
     expect(t4.response.type).toBe('meal_plan_updated');
-    expect(t4.response.data.mealsScheduled).toBe(10);
+    expect(t4.response.data.mealsScheduled).toBe(5);
 
-    expect(ledgerSeen).toMatchObject({ requested: 10, createdCount: 10, errors: [] });
+    expect(ledgerSeen).toMatchObject({ requested: 5, createdCount: 5, errors: [] });
     const byDate = (ledgerSeen as unknown as { byDate: Record<string, { dinner: string[] }> }).byDate;
     for (let i = 0; i < 5; i++) {
-      expect(byDate[DAYS[i]!]).toEqual({ dinner: [MAINS[i], SIDES[i]] });
+      expect(byDate[DAYS[i]!]).toEqual({ dinner: [FOLDED[i]] });
     }
 
     const rows = await listMealPlans(db, U);
-    expect(rows).toHaveLength(10);
+    expect(rows).toHaveLength(5);
     expect(rows.every((r) => r.meal_name.trim().length > 0)).toBe(true);
     const recipes = await listRecipes(db, U);
     expect(recipes.map((r) => r.meal_name).sort()).toEqual(
-      // 3 created up front + the other 7 dishes auto-saved when the plan was approved.
-      [...MAINS, ...SIDES].sort(),
+      // 3 created up front + the 5 folded dinners auto-saved when the plan was approved.
+      [MAINS[0], MAINS[2], MAINS[4], ...FOLDED].sort(),
     );
-    // Every dish is linked to a recipe (3 pre-created, 7 auto-saved on plan approval).
+    // Every calendar entry is linked to a recipe.
     expect(rows.filter((r) => r.recipe_id).map((r) => r.meal_name).sort()).toEqual(
-      [...MAINS, ...SIDES].sort(),
+      [...FOLDED].sort(),
     );
     expect(await getPendingInterrupt(db, U, sessionId)).toBeNull();
   });

@@ -40,7 +40,8 @@ describe('planMeals links every dish to a recipe (recipe_id on the plan row)', (
       })).content,
     );
     expect(res.errors).toEqual([]);
-    expect(res.created).toHaveLength(6);
+    expect(res.created).toHaveLength(5); // Fish + 白飯 share a slot: folded into one entry
+    expect(res.created[4].meal_name).toBe('Fish with rice');
     for (const m of res.created) expect(m.recipe_id, m.meal_name).toBeTruthy();
     // variants link the EXISTING recipe instead of creating an empty duplicate
     expect(res.created[0].recipe_id).toBe(existing.id);
@@ -54,7 +55,7 @@ describe('planMeals links every dish to a recipe (recipe_id on the plan row)', (
     const token = await signJwt(U, JWT_SECRET, 3600);
     const list = await app.request('/api/meal-plan', { headers: { Authorization: `Bearer ${token}` } }, env);
     const rows = ((await list.json()) as { data: Array<{ recipe_id: string; meal_name: string }> }).data;
-    expect(rows).toHaveLength(6);
+    expect(rows).toHaveLength(5);
     const recipeIds = new Set((await listRecipes(h.db, U)).map((r) => r.id));
     for (const r of rows) {
       expect(r.recipe_id, r.meal_name).toBeTruthy();

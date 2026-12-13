@@ -1,5 +1,7 @@
 import type { LlmMessage } from '../lib/llm-chat';
 import { isMutatingTool } from './tools/hitl';
+import type { ChatLanguage } from './language';
+import { scrubFieldNames } from './field-names';
 
 /** Reserved card_data key: read-only lookups a turn ran. Never exposed through the history API. */
 export const TOOLS_RUN_KEY = '_toolsRun';
@@ -263,6 +265,25 @@ const LEADING_META_PATTERNS: RegExp[] = [
   /^讓我(?:先)?(?:確認|确认|查|看|檢查|检查|查看|查詢|想|思考)/,
   /^让我(?:先)?(?:确认|查|看|检查|查看|查询|想|思考)/,
   /^我(?:來|来|去)(?:查|看|確認|确认|檢查|检查)/,
+  // Lookup narration, round 5: 我先取得… / 我現在讀取… / 接著查看… / 先確認… (zh)
+  /^(?:(?:好的|好|嗯|那麼|那么|首先|接著|接着|然後|然后|現在|现在)[，,、]?\s*)*(?:我|讓我|让我)(?:先|再|就|現在|现在|接著|接着|這就|这就|馬上|马上)?(?:來|来|去|為你|为你|幫你|帮你|幫您|帮您)?(?:取得|獲取|获取|讀取|读取|查看|看看|確認|确认|查詢|查询|檢查|检查|撈|調出|调出|載入|加载|瞭解|了解|翻閱|翻阅|查閱|查阅|拉取|讀一下|读一下)/,
+  /^(?:(?:好的|好|嗯|那麼|那么|首先|接著|接着|然後|然后|現在|现在)[，,、]?\s*)*(?:先|再|接著|接着|現在|现在|這就|这就)(?:來|来|去|為你|为你|幫你|帮你|幫您|帮您)?(?:取得|獲取|获取|讀取|读取|查看|看看|確認|确认|查詢|查询|檢查|检查|撈|調出|调出|載入|加载|瞭解|了解|翻閱|翻阅|查閱|查阅|拉取|讀一下|读一下)/,
+  // English
+  /^(?:now|next|then|first|okay|ok|alright|so),?\s+(?:i['’]ll|i will|i['’]m going to|i am going to|let me)\b/i,
+  /^i['’]ll (?:need to|just|quickly|go ahead and|begin by|grab|pull|see|now)\b/i,
+  /^i (?:need to|should|want to|have to) (?:check|look|read|get|fetch|review|pull|see|load|grab|verify)\b/i,
+  /^before (?:i|we)\b/i,
+  /^(?:getting|reading|checking|looking up|loading|fetching|pulling up) (?:your|the)\b/i,
+  // Spanish
+  /^(?:primero,?\s+|ahora,?\s+|antes,?\s+|luego,?\s+)?(?:voy a|déjame|dejame|permíteme|permiteme)\s+(?:primero\s+)?(?:revisar|consultar|ver|leer|obtener|cargar|mirar|comprobar|buscar|verificar|echar|checar)\b/i,
+  // French
+  /^(?:d['’]abord,?\s+|maintenant,?\s+|ensuite,?\s+|avant tout,?\s+)?(?:je vais|je commence par|laisse[zs]?-moi|permets-moi|permettez-moi)\s+(?:d['’]abord\s+)?(?:vérifier|consulter|regarder|lire|récupérer|charger|voir|checker|jeter|commencer|prendre)\b/i,
+  // German
+  /^(?:zuerst|zunächst|als erstes|jetzt|nun|dann|vorher),?\s+(?:werde ich|schaue ich|lese ich|prüfe ich|sehe ich|rufe ich|hole ich|lade ich)\b/i,
+  /^(?:ich (?:werde|schaue|lese|prüfe|sehe|rufe|hole|lade)|lass mich|lassen sie mich)\b.{0,80}\b(?:nach|an|ab|ein|durch|prüfen|lesen|nachsehen|abrufen|schauen|sehen|laden|holen|überprüfen|einsehen)\b/i,
+  // Japanese
+  /^(?:まず(?:は)?|それでは|では|次に|今から|少々)?[、,]?[^。！？\n]{0,40}(?:を|の)(?:確認|取得|読み込|読み取|調べ|チェック|参照|拝見)(?:して)?(?:みます|します|いたします|させていただきます|しますね|しますので)/,
+  /^(?:まず(?:は)?|それでは|では|次に|今から)[、,]?\s*(?:確認|取得|調べ|チェック|見て)/,
 ];
 
 export function looksLikeLeadingMeta(sentence: string): boolean {
@@ -303,17 +324,17 @@ export function stripLeadingMeta(text: string): string {
  * several model rounds plus the localized approval sentence): strips leaked notes and leading
  * meta/narration from each segment, drops segments that were only meta, and normalizes spacing.
  */
-export function cleanModelSegments(text: string): string {
+export function cleanModelSegments(text: string, language: ChatLanguage = 'en'): string {
   return text
     .split(/\n\s*\n/)
-    .map((seg) => cleanModelText(seg))
+    .map((seg) => cleanModelText(seg, language))
     .filter((seg) => seg.length > 0)
     .join('\n\n');
 }
 
 /** Full cleanup of model-written reply text: leaked notes, then leading meta/narration. */
-export function cleanModelText(text: string): string {
-  return stripLeadingMeta(stripLeakedNotes(text));
+export function cleanModelText(text: string, language: ChatLanguage = 'en'): string {
+  return scrubFieldNames(stripLeadingMeta(stripLeakedNotes(text)), language);
 }
 
 const META_STARTS = [
@@ -326,6 +347,12 @@ const META_STARTS = [
   'i am switching', 'i will be', "i'll be", '先前', '之前', '上一次', '上次', '前面', '您', '你', '改用', '切換', '切换',
   '使用者', '用戶', '用户', '系統', '系统', '回覆', '回复', '回應', '我會', '我会', '我將', '我将', '我用', '我先',
   '我來', '我来', '我去', '讓我', '让我', '所以', '因此',
+  '先', '再', '接著', '接着', '現在', '现在', '好的', '首先', '然後', '然后', 'before', 'getting', 'reading',
+  'checking', 'loading', 'fetching', 'looking', 'primero', 'ahora', 'antes', 'luego', 'voy a', 'déjame', 'dejame',
+  'permíteme', 'permiteme', "d'abord", 'd’abord', 'maintenant', 'ensuite', 'avant', 'je vais', 'je commence',
+  'laisse', 'permets', 'permettez', 'zuerst', 'zunächst', 'als erstes', 'jetzt', 'nun', 'dann', 'vorher',
+  'ich werde', 'ich schaue', 'ich lese', 'ich prüfe', 'ich sehe', 'ich rufe', 'ich hole', 'ich lade', 'lass mich',
+  'lassen sie', 'まず', 'それでは', 'では', '次に', '今から', '少々',
 ];
 
 /** True while the (lower-cased) opening is, or could still grow into, a meta-sentence start. */

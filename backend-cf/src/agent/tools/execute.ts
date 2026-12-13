@@ -71,6 +71,7 @@ import {
 } from './cards';
 import { normalizeName } from './names';
 import { PLAN_MEALS_MAX_ENTRIES } from './definitions';
+import { foldPlanSlots } from './normalize-args';
 import {
   classifyCookStatus,
   conditionalSeasonings,
@@ -860,7 +861,14 @@ async function executePlanMeals(
   userId: string,
   args: Record<string, unknown>,
 ): Promise<ToolExecResult> {
-  const raw = Array.isArray(args.meals) ? args.meals : [];
+  const rawIn = Array.isArray(args.meals) ? args.meals : [];
+  // Normally folded before the approval card; fold again for direct callers (idempotent).
+  const folded = foldPlanSlots(rawIn);
+  const raw = folded.entries;
+  const mergedNotes = [
+    ...(Array.isArray(args.merged_into_main) ? (args.merged_into_main as unknown[]) : []),
+    ...folded.merged,
+  ];
   const truncated = raw.length > PLAN_MEALS_MAX;
   const slice = raw.slice(0, PLAN_MEALS_MAX);
   const created: ReturnType<typeof toMealPlanDto>[] = [];
@@ -1036,6 +1044,13 @@ async function executePlanMeals(
       alreadyPlanned,
       alreadyPlannedCount: alreadyPlanned.length,
       savedBySlot: perSlot,
+      ...(mergedNotes.length > 0
+        ? {
+            mergedIntoMain: mergedNotes,
+            mergeNote:
+              'Sides (rice, small dishes) were merged into the main dish of their slot so each meal slot has one calendar entry. Tell the user in one short sentence; use the merged names.',
+          }
+        : {}),
       ...(errors.length > 0 || created.length + alreadyPlanned.length < raw.length
         ? {
             notSaved: raw.length - created.length - alreadyPlanned.length,
