@@ -444,7 +444,9 @@ function evidenceParts(
           ? `, recipesCreated=${data.recipesCreated ?? 0}, recipesLinked=${data.recipesLinked ?? 0}`
           : '';
       const ap = typeof data.alreadyPlanned === 'number' && data.alreadyPlanned > 0 ? `, alreadyPlanned=${data.alreadyPlanned}` : '';
-      return [`meal_plan_updated mealsScheduled=${n}${r}${ap}`];
+      const sr = data.shoppingReconciled as { removedRows?: number; reducedRows?: number } | undefined;
+      const rec = sr && (sr.removedRows || sr.reducedRows) ? `, shoppingReconciled=${sr.removedRows ?? 0} removed/${sr.reducedRows ?? 0} reduced` : '';
+      return [`meal_plan_updated mealsScheduled=${n}${r}${ap}${rec}`];
     }
     case 'preferences_updated':
       return ['preferences_updated'];

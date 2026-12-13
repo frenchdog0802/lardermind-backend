@@ -47,6 +47,7 @@ import {
 import {
   listShoppingListItems,
   mergeAddShoppingListItem,
+  subtractIngredientsFromShoppingList,
   collapseShoppingDuplicates,
   toShoppingListItemDto,
 } from '../../db/shopping-list';
@@ -79,6 +80,7 @@ import {
 import { normalizeName } from './names';
 import { PLAN_MEALS_MAX_ENTRIES } from './definitions';
 import { foldPlanSlots, mainDishOfFoldedName } from './normalize-args';
+import { findSameDishRecipe } from '../../db/dish-keys';
 import {
   classifyCookStatus,
   conditionalSeasonings,
@@ -426,8 +428,8 @@ function itemListFromArgs(args: Record<string, unknown>): ListItem[] {
     // "pepper, a pinch" on a shopping/pantry line: one unit to buy, never an invented amount.
     const vague = vagueIngredient(obj);
     if (vague) {
-      name = splitVagueName(vague.name)?.base || name;
-      out.push({ name, quantity: 1, unit: 'pcs', ...hint });
+      // Keep the note on the name ("soy sauce (to taste)") so the list explains the 1 pcs.
+      out.push({ name: vague.name, quantity: 1, unit: 'pcs', ...hint });
       continue;
     }
     const quantity = asNumber(obj.quantity, 1);
@@ -966,6 +968,7 @@ async function executePlanMeals(
     }
   }
   const replaced: Array<{ serving_date: string; meal_type: string; meal_name: string }> = [];
+  const replacedIngredients: Array<{ name: string; quantity: number; unit: string | null }> = [];
   const alreadyPlanned: Array<{ serving_date: string; meal_type: string; meal_name: string }> = [];
   const normName = normalizeRecipeName;
   let servings: number | null = null;
@@ -1043,6 +1046,12 @@ async function executePlanMeals(
           if (mainLinked) recipeId = mainLinked.id;
         }
       }
+      // Same dish in another language / wording ('番茄炒蛋配白飯' == 'Tomato Egg Stir-Fry with
+      // Rice'): link the saved recipe instead of creating a duplicate. Never modified.
+      if (!recipeId) {
+        const sameDish = findSameDishRecipe(recipesCache.rows ?? [], mealName);
+        if (sameDish) recipeId = sameDish.id;
+      }
     }
     if (recipeId) {
       if (!createdRecipeIds.has(recipeId)) linkedIds.add(recipeId);
@@ -1085,6 +1094,22 @@ async function executePlanMeals(
       if (mode === 'replace' && !clearedSlots.has(slotKey)) {
         clearedSlots.add(slotKey);
         for (const old of replaceRows.get(slotKey) ?? []) {
+          // Remember what the replaced meal needed (before it is deleted) to reconcile the list.
+          try {
+            const oldRecipe = await resolvePlanRecipe(
+              db,
+              userId,
+              { recipe_id: old.recipe_id ?? null, meal_name: old.meal_name },
+              recipesCache,
+            );
+            if (oldRecipe) {
+              for (const r of await listRecipeIngredientRows(db, oldRecipe.id)) {
+                replacedIngredients.push({ name: r.name, quantity: Number(r.quantity ?? 0) || 0, unit: r.unit });
+              }
+            }
+          } catch {
+            // best effort
+          }
           if (await deleteMealPlan(db, userId, old.id)) {
             replaced.push({ serving_date: old.serving_date, meal_type: old.meal_type, meal_name: old.meal_name });
           }
@@ -1115,6 +1140,18 @@ async function executePlanMeals(
   const byDate: SlotLedger = {};
   for (const plan of created) addToLedger(byDate, plan.serving_date, plan.meal_type, plan.meal_name);
 
+  // Stale list lines: what the REPLACED meals needed comes off the unchecked shopping rows
+  // BEFORE the new plan's shortages are added (recipe quantities are already for the household,
+  // so no extra scaling). Checked rows are untouched. mode 'add' never reconciles.
+  let shoppingReconciled: { removedRows: number; reducedRows: number } | null = null;
+  if (mode === 'replace' && replaced.length > 0) {
+    try {
+      shoppingReconciled = await subtractIngredientsFromShoppingList(db, userId, replacedIngredients);
+    } catch {
+      shoppingReconciled = { removedRows: 0, reducedRows: 0 };
+    }
+  }
+
   // Same approval: after scheduling, put the shortages of the planned range on the shopping list.
   let shopping: ToolExecResult | null = null;
   if (args.addShortagesToShoppingList !== false && created.length > 0) {
@@ -1142,6 +1179,7 @@ async function executePlanMeals(
     replacedCount: replaced.length,
     recipesCreated: createdRecipeIds.size,
     recipesLinked: linkedIds.size,
+    ...(shoppingReconciled ? { shoppingReconciled } : {}),
     byDate,
     meals: mealsCard,
     ...(created[0] ? mealPlanUpdatedCardData(created[0]) : {}),
@@ -1157,6 +1195,19 @@ async function executePlanMeals(
       createdCount: created.length,
       recipesCreated: createdRecipeIds.size,
       recipesLinked: linkedIds.size,
+      // Real counts: saved recipes the meals were linked to vs. recipes created by this call.
+      linkedExistingCount: linkedIds.size,
+      recipesCreatedCount: createdRecipeIds.size,
+      ...(shoppingReconciled
+        ? {
+            shoppingReconciled,
+            ...(shoppingReconciled.removedRows + shoppingReconciled.reducedRows > 0
+              ? {
+                  shoppingReconciledNote: `Stale shopping items from the replaced meals were cleaned up (${shoppingReconciled.removedRows} removed, ${shoppingReconciled.reducedRows} reduced). Say so in one short sentence.`,
+                }
+              : {}),
+          }
+        : {}),
       ...(servings != null ? { servings } : {}),
       byDate,
       mode,

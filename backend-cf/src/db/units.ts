@@ -267,6 +267,11 @@ function resolveCanonical(raw: string): string | null {
   return null;
 }
 
+/** Canonical key of a KNOWN ingredient name/alias ("番茄" -> "tomato"); null for unknown text. */
+export function knownIngredientKey(raw: string): string | null {
+  return resolveCanonical(raw);
+}
+
 /**
  * Cross-language identity of an ingredient: "Eggs" == "雞蛋" == "egg", "Salmon Fillets" ==
  * "鮭魚", "白飯（冷飯）" == "cooked rice" == "rice". `canonicalEn` (the model's english
@@ -432,6 +437,34 @@ export function combineQuantities(
   const countInMass = standardConvert(count.qty * per, 'g', massUnit);
   if (countInMass == null) return null;
   return { qty: roundDisplayQuantity(mass.qty + countInMass, massUnit), unit: massUnit };
+}
+
+/**
+ * How much of `from` (qty + unit, named) is that in `toUnit` (a row of `toName`)? Like
+ * convertQtyBetweenItems, plus count <-> mass via the default per-piece weights (3 pcs tomato
+ * -> 450 g and 450 g -> 3 pcs). Null when unknown.
+ */
+export function convertQtyAcrossKinds(
+  qty: number,
+  fromUnit: string | null | undefined,
+  toUnit: string | null | undefined,
+  fromName: string,
+  toName: string,
+): number | null {
+  const direct = convertQtyBetweenItems(qty, fromUnit, toUnit, fromName, toName);
+  if (direct != null) return direct;
+  const kf = unitKind(fromUnit);
+  const kt = unitKind(toUnit);
+  if (kf === 'count' && kt === 'weight') {
+    const per = gramsPerCountUnit(fromName, fromUnit);
+    return per == null ? null : standardConvert(qty * per, 'g', toUnit);
+  }
+  if (kf === 'weight' && kt === 'count') {
+    const per = gramsPerCountUnit(toName, toUnit);
+    const grams = standardConvert(qty, fromUnit, 'g');
+    return per == null || grams == null ? null : grams / per;
+  }
+  return null;
 }
 
 /**

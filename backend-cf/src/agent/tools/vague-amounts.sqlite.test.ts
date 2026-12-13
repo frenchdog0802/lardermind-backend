@@ -78,7 +78,7 @@ describe('vague amounts', () => {
     await executeTool(db, U, 'addItemsToShoppingList', call!.arguments);
     const rows = await listShoppingListItems(db, U);
     expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({ name: 'black pepper', quantity: '1', unit: 'pcs' });
+    expect(rows[0]).toMatchObject({ name: 'black pepper (a pinch)', quantity: '1', unit: 'pcs' });
   });
 
   it('strips fabricated conversion notes from replies', () => {

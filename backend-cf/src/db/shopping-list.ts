@@ -19,6 +19,9 @@ import {
   cookState,
   splitVagueName,
   vagueAmountNote,
+  nameWithAmountNote,
+  roundKitchenQuantity,
+  convertQtyAcrossKinds,
 } from './units';
 
 export type ShoppingListItemRow = {
@@ -142,9 +145,9 @@ export async function listShoppingListItems(
   const sql = query?.trim()
     ? `SELECT * FROM shopping_list_items
        WHERE user_id = ? AND INSTR(LOWER(name), LOWER(?)) > 0
-       ORDER BY created_at ASC`
+       ORDER BY created_at ASC, rowid ASC`
     : `SELECT * FROM shopping_list_items
-       WHERE user_id = ? ORDER BY created_at ASC`;
+       WHERE user_id = ? ORDER BY created_at ASC, rowid ASC`;
   const stmt = db.prepare(sql);
   const result = query?.trim()
     ? await stmt.bind(userId, query.trim()).all<ShoppingListItemRow>()
@@ -220,7 +223,7 @@ export async function findUncheckedByNameUnitCi(
        WHERE user_id = ? AND checked = 0
          AND name = ? COLLATE NOCASE
          AND COALESCE(NULLIF(TRIM(unit), ''), 'pcs') = ? COLLATE NOCASE
-       ORDER BY created_at ASC LIMIT 1`,
+       ORDER BY created_at ASC, rowid ASC LIMIT 1`,
     )
     .bind(userId, name.trim(), normalizeShoppingUnit(unit))
     .first<ShoppingListItemRow>();
@@ -237,11 +240,16 @@ export async function mergeAddShoppingListItem(
   userId: string,
   input: ShoppingListItemInput,
 ): Promise<{ item: ShoppingListItemRow; merged: boolean }> {
-  // A vague amount ("醬油（少許）", "salt (to taste)") is one unit to buy: 1 pcs, clean name,
-  // never an inferred "1 l" / "1 g".
-  const vague = splitVagueName(input.name.trim());
-  if (vague?.base) input = { ...input, name: vague.base, quantity: 1, unit: 'pcs' };
-  else if (vagueAmountNote(input.unit) || vagueAmountNote(input.quantity)) input = { ...input, quantity: 1, unit: 'pcs' };
+  // A vague amount ("醬油（少許）", "salt (to taste)") is one unit to buy: 1 pcs, never an
+  // inferred "1 l" / "1 g". The name keeps the note ("salt (to taste)") so the list explains
+  // the 1 pcs; a clean-name row of the same ingredient always wins over it (see below).
+  const vagueSplit = splitVagueName(input.name.trim());
+  const vagueNote = vagueSplit?.note ?? vagueAmountNote(input.unit) ?? vagueAmountNote(input.quantity);
+  if (vagueNote) {
+    const base = vagueSplit?.base || input.name.trim();
+    input = { ...input, name: nameWithAmountNote(base, vagueNote), quantity: 1, unit: 'pcs' };
+  }
+  const isVagueInput = !!vagueNote;
   const unit = normalizeShoppingUnit(input.unit);
   const canonicalName = canonicalRiceName(input.name);
   if (canonicalName !== input.name) input = { ...input, name: canonicalName };
@@ -249,12 +257,22 @@ export async function mergeAddShoppingListItem(
   const { results } = await db
     .prepare(
       `SELECT * FROM shopping_list_items
-       WHERE user_id = ? AND checked = 0 ORDER BY created_at ASC`,
+       WHERE user_id = ? AND checked = 0 ORDER BY created_at ASC, rowid ASC`,
     )
     .bind(userId)
     .all<ShoppingListItemRow>();
-  const candidates = (results ?? [])
-    .filter((r) => canonicalIngredientKey(r.name) === key)
+  const sameKey = (results ?? []).filter((r) => canonicalIngredientKey(r.name) === key);
+  const isVagueRow = (r: ShoppingListItemRow) => !!splitVagueName(r.name)?.base;
+  const vagueRows = sameKey.filter(isVagueRow);
+  if (isVagueInput) {
+    // Something for this ingredient is already on the list (real or vague): nothing to add.
+    const hit = sameKey.find((r) => !isVagueRow(r)) ?? sameKey[0];
+    if (hit) return { item: hit, merged: true };
+    const item = await createShoppingListItem(db, userId, { ...input, unit });
+    return { item, merged: false };
+  }
+  const candidates = sameKey
+    .filter((r) => !isVagueRow(r))
     .sort((a, b) => Number(cookState(canonicalRiceName(a.name)) === 'cooked') - Number(cookState(canonicalRiceName(b.name)) === 'cooked'));
   // Same unit first, else any convertible unit; quantities always go through the cooked/raw
   // factor so "白飯（冷飯）600 g" adds 200 g of raw rice.
@@ -277,12 +295,24 @@ export async function mergeAddShoppingListItem(
     }
   }
   if (!existing || !combined) {
+    // A real quantity replaces a vague placeholder row (clean name wins).
+    const [placeholder, ...extraVague] = vagueRows;
+    if (placeholder) {
+      for (const v of extraVague) await deleteShoppingListItem(db, userId, v.id);
+      const upgraded = await updateShoppingListItem(db, userId, placeholder.id, {
+        name: input.name,
+        quantity: roundShoppingQuantity(input.quantity, unit),
+        unit,
+      });
+      if (upgraded) return { item: upgraded, merged: true };
+    }
     const item = await createShoppingListItem(db, userId, { ...input, unit });
     return { item, merged: false };
   }
 
+  for (const v of vagueRows) await deleteShoppingListItem(db, userId, v.id);
   const updated = await updateShoppingListItem(db, userId, existing.id, {
-    quantity: Math.round(combined.qty * 10000) / 10000,
+    quantity: roundShoppingQuantity(combined.qty, combined.unit),
     unit: combined.unit,
   });
   if (!updated) {
@@ -305,7 +335,7 @@ export async function collapseShoppingDuplicates(
     .prepare(
       `SELECT * FROM shopping_list_items
        WHERE user_id = ? AND checked = 0 AND COALESCE(has_been_added_to_pantry, 0) = 0
-       ORDER BY created_at ASC, id ASC`,
+       ORDER BY created_at ASC, rowid ASC`,
     )
     .bind(userId)
     .all<ShoppingListItemRow>();
@@ -321,6 +351,15 @@ export async function collapseShoppingDuplicates(
   let removed = 0;
   for (const group of byKey.values()) {
     if (group.length < 2) continue;
+    // A vague placeholder ("salt (to taste)") is dropped when a real-quantity row exists.
+    const isVague = (r: ShoppingListItemRow) => !!splitVagueName(r.name)?.base;
+    if (group.some((r) => !isVague(r)) && group.some(isVague)) {
+      for (const v of group.filter(isVague)) {
+        if (await deleteShoppingListItem(db, userId, v.id).then((r) => r.status === 'deleted')) removed += 1;
+      }
+      group.splice(0, group.length, ...group.filter((r) => !isVague(r)));
+      if (group.length < 2) continue;
+    }
     // Survivors: one per distinct (non-convertible) unit family, in creation order.
     const survivors: Array<{ row: ShoppingListItemRow; qty: number; unit: string; touched: boolean }> = [];
     for (const row of group) {
@@ -348,7 +387,7 @@ export async function collapseShoppingDuplicates(
     for (const s of survivors) {
       if (!s.touched) continue;
       await updateShoppingListItem(db, userId, s.row.id, {
-        quantity: Math.round(s.qty * 10000) / 10000,
+        quantity: roundShoppingQuantity(s.qty, s.unit),
         unit: s.unit,
       });
     }
@@ -780,4 +819,73 @@ export async function unsyncItemsFromPantry(
 
   if (writes.length > 0) await db.batch(writes);
   return { unsynced, skipped };
+}
+
+export type ShoppingReconcileResult = { removedRows: number; reducedRows: number };
+
+/** Stored precision for shopping sums: kitchen rounding (up, never under-buy); big units keep 2 decimals. */
+function roundShoppingQuantity(qty: number, unit: string | null | undefined): number {
+  const u = (unit ?? '').trim().toLowerCase();
+  if (u === 'kg' || u === 'l' || u === 'oz' || u === 'lb') return Math.round(qty * 100) / 100;
+  return roundKitchenQuantity(qty, unit, 'up');
+}
+
+/**
+ * Subtract ingredient quantities (e.g. of meals that were just replaced) from UNCHECKED
+ * shopping rows with the same canonical key, converting units (weight/volume/density and
+ * count <-> mass via per-piece weights). Rows that reach <= 0 are deleted; checked rows and
+ * rows already synced to the pantry are never touched. Vague placeholders are left alone.
+ */
+export async function subtractIngredientsFromShoppingList(
+  db: D1Database,
+  userId: string,
+  ingredients: ReadonlyArray<{ name: string; quantity: number; unit: string | null | undefined }>,
+): Promise<ShoppingReconcileResult> {
+  const out: ShoppingReconcileResult = { removedRows: 0, reducedRows: 0 };
+  const wanted = ingredients.filter((i) => i.quantity > 0 && i.name.trim());
+  if (wanted.length === 0) return out;
+  const { results } = await db
+    .prepare(
+      `SELECT * FROM shopping_list_items
+       WHERE user_id = ? AND checked = 0 AND COALESCE(has_been_added_to_pantry, 0) = 0
+       ORDER BY created_at ASC, rowid ASC`,
+    )
+    .bind(userId)
+    .all<ShoppingListItemRow>();
+  const rows = (results ?? []).filter((r) => !splitVagueName(r.name)?.base);
+  const left = new Map<string, number>(rows.map((r) => [r.id, quantityFromRow(r.quantity)]));
+  const touched = new Set<string>();
+  for (const ing of wanted) {
+    const key = canonicalIngredientKey(ing.name);
+    let remaining = ing.quantity;
+    const remUnit = normalizeShoppingUnit(ing.unit);
+    for (const row of rows) {
+      if (remaining <= 1e-9) break;
+      if (canonicalIngredientKey(row.name) !== key) continue;
+      const have = left.get(row.id) ?? 0;
+      if (have <= 0) continue;
+      const rowUnit = normalizeShoppingUnit(row.unit);
+      const rowName = canonicalRiceName(row.name);
+      const inRow = convertQtyAcrossKinds(remaining, remUnit, rowUnit, canonicalRiceName(ing.name), rowName);
+      if (inRow == null) continue;
+      const take = Math.min(have, inRow);
+      left.set(row.id, have - take);
+      touched.add(row.id);
+      // What is still to subtract, expressed back in the ingredient's unit.
+      const back = inRow > 0 ? remaining * (1 - take / inRow) : 0;
+      remaining = back;
+    }
+  }
+  for (const row of rows) {
+    if (!touched.has(row.id)) continue;
+    const q = left.get(row.id) ?? 0;
+    const unit = normalizeShoppingUnit(row.unit);
+    const rounded = q > 1e-9 ? roundShoppingQuantity(q, unit) : 0;
+    if (rounded <= 0) {
+      if ((await deleteShoppingListItem(db, userId, row.id)).status === 'deleted') out.removedRows += 1;
+    } else if (await updateShoppingListItem(db, userId, row.id, { quantity: rounded })) {
+      out.reducedRows += 1;
+    }
+  }
+  return out;
 }

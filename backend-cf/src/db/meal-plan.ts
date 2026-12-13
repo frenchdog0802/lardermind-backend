@@ -1044,7 +1044,7 @@ export function shortageDeficit(s: MealConfirmShortage): number {
   return roundQty(Math.max(0, s.needed - (s.available ?? 0)));
 }
 
-export type SlotRow = { id: string; serving_date: string; meal_type: string; meal_name: string; status: string };
+export type SlotRow = { id: string; serving_date: string; meal_type: string; meal_name: string; status: string; recipe_id?: string | null };
 
 /** PLANNED rows in the (date, meal_type) slots a planMeals call touches (replace candidates). */
 export async function plannedRowsInSlots(
