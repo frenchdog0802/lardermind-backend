@@ -1043,3 +1043,34 @@ export async function skipMealPlan(
 export function shortageDeficit(s: MealConfirmShortage): number {
   return roundQty(Math.max(0, s.needed - (s.available ?? 0)));
 }
+
+export type SlotRow = { id: string; serving_date: string; meal_type: string; meal_name: string; status: string };
+
+/** PLANNED rows in the (date, meal_type) slots a planMeals call touches (replace candidates). */
+export async function plannedRowsInSlots(
+  db: D1Database,
+  userId: string,
+  entries: unknown[],
+): Promise<Map<string, SlotRow[]>> {
+  const out = new Map<string, SlotRow[]>();
+  const dates: string[] = [];
+  const slots = new Set<string>();
+  for (const entry of entries) {
+    if (!entry || typeof entry !== 'object') continue;
+    const obj = entry as Record<string, unknown>;
+    const date = String(obj.serving_date ?? '').trim();
+    const type = String(obj.meal_type ?? '').trim();
+    if (!date || !type) continue;
+    slots.add(`${date}|${type}`);
+    dates.push(date);
+  }
+  if (dates.length === 0) return out;
+  dates.sort();
+  const rows = await listMealPlans(db, userId, undefined, { from: dates[0], to: dates[dates.length - 1] });
+  for (const row of rows) {
+    const key = `${row.serving_date}|${row.meal_type}`;
+    if (row.status !== 'PLANNED' || !slots.has(key)) continue;
+    out.set(key, [...(out.get(key) ?? []), row as SlotRow]);
+  }
+  return out;
+}

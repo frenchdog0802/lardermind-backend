@@ -141,12 +141,12 @@ describe('buildCookingAssistantSystemPrompt', () => {
 });
 
 describe('tool descriptions carry the tool facts moved out of the prompt', () => {
-  it('planMeals: 28-entry cap, existingInSlot, one entry per dish', () => {
+  it('planMeals: 28-entry cap, replacedCount, one entry per dish', () => {
     const d = toolDescription('planMeals');
     expect(d).toMatch(/max 28 entries per call/);
     expect(d).toMatch(/tell the user you are capping/);
-    expect(d).toMatch(/existingInSlot/);
-    expect(d).toMatch(/duplicates were kept and nothing was overwritten/);
+    expect(d).toMatch(/replacedCount/);
+    expect(d).toMatch(/replace/);
     expect(d).toMatch(/one entry per meal slot/i);
     expect(toolDescription('addRecipeToMenu')).toMatch(/at least one/);
   });

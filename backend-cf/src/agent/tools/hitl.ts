@@ -2,6 +2,7 @@ import type { ParsedToolCall } from '../../lib/llm-chat';
 import { DEFAULT_CHAT_LANGUAGE, t, type ChatLanguage } from '../language';
 import { roundDisplayQuantity } from '../../db/units';
 import { getRecipeDto, type RecipeDto } from '../../db/recipe';
+import { plannedRowsInSlots } from '../../db/meal-plan';
 
 export const MUTATING_TOOLS = new Set([
   'addPantryItems',
@@ -86,9 +87,55 @@ function planEntries(args: Record<string, unknown>): PlanEntry[] {
  * Lists the proposed date → dish names so the user approves what will
  * actually be written (capped at PLAN_SUMMARY_MAX_DISHES names, then "+N more").
  */
+/** Existing PLANNED meals a replace-mode planMeals would remove (loaded before approval). */
+export type ReplacedSlots = { count: number; from: string; to: string; mealTypes: string[] };
+
+const MEAL_NOUN_EN: Record<string, string> = { dinner: 'dinners', lunch: 'lunches', breakfast: 'breakfasts', snack: 'snacks' };
+const MEAL_NOUN_ZH: Record<string, string> = { dinner: '晚餐', lunch: '午餐', breakfast: '早餐', snack: '點心' };
+
+function mdRange(from: string, to: string): string {
+  const md = (d: string) => d.slice(5).replace('-', '/');
+  return from === to ? md(from) : `${md(from)}–${md(to)}`;
+}
+
+/** "Replaces 7 existing dinners on 12/12–12/18" (localized); '' when nothing is replaced. */
+export function replacesNote(r: ReplacedSlots | null, language: ChatLanguage): string {
+  if (!r || r.count <= 0) return '';
+  const one = r.mealTypes.length === 1 ? r.mealTypes[0]! : '';
+  const noun =
+    language === 'zh'
+      ? (MEAL_NOUN_ZH[one] ?? '餐')
+      : (MEAL_NOUN_EN[one] ?? 'meals');
+  const noun1 = language === 'en' && r.count === 1 ? noun.replace(/es$/, '').replace(/s$/, '') : noun;
+  return t('replacesMeals', language)
+    .replace('{n}', String(r.count))
+    .replace('{noun}', noun1)
+    .replace('{range}', mdRange(r.from, r.to));
+}
+
+/** Count of PLANNED meals a replace-mode planMeals call would replace; null in add mode / none. */
+export async function replacedSlotsFor(
+  db: D1Database,
+  userId: string,
+  args: Record<string, unknown>,
+): Promise<ReplacedSlots | null> {
+  if (args.mode === 'add' || !Array.isArray(args.meals)) return null;
+  const slots = await plannedRowsInSlots(db, userId, args.meals);
+  const rows = [...slots.values()].flat();
+  if (rows.length === 0) return null;
+  const dates = rows.map((r) => r.serving_date).sort();
+  return {
+    count: rows.length,
+    from: dates[0]!,
+    to: dates[dates.length - 1]!,
+    mealTypes: [...new Set(rows.map((r) => r.meal_type))],
+  };
+}
+
 function planMealsSummary(
   args: Record<string, unknown>,
   language: ChatLanguage,
+  replaces: ReplacedSlots | null = null,
 ): string {
   const entries = planEntries(args);
   const dates = entries.map((e) => e.date).filter(Boolean).sort();
@@ -96,7 +143,8 @@ function planMealsSummary(
     dates.length > 0
       ? `${dates[0]}${dates.length > 1 && dates[dates.length - 1] !== dates[0] ? `…${dates[dates.length - 1]}` : ''}`
       : '?';
-  const header = `${entries.length} ${t('meals', language)} (${span})`;
+  const note = replacesNote(replaces, language);
+  const header = `${note ? `${note}. ` : ''}${entries.length} ${t('meals', language)} (${span})`;
   if (entries.length === 0) return header;
 
   const mixedTypes = new Set(entries.map((e) => e.type)).size > 1;
@@ -203,6 +251,7 @@ export function argsSummary(
   args: Record<string, unknown>,
   language: ChatLanguage = DEFAULT_CHAT_LANGUAGE,
   recipe: RecipeForSummary | null = null,
+  replaces: ReplacedSlots | null = null,
 ): string {
   switch (name) {
     case 'addPantryItems':
@@ -232,7 +281,7 @@ export function argsSummary(
     case 'addRecipeToMenu':
       return `${String(args.meal_name ?? args.recipe_id ?? t('meal', language))} ${t('on', language)} ${String(args.serving_date ?? '?')}`;
     case 'planMeals': {
-      const summary = planMealsSummary(args, language);
+      const summary = planMealsSummary(args, language, replaces);
       return args.addShortagesToShoppingList === false
         ? summary
         : `${summary}; ${t('thenAddMissing', language)}`;
@@ -265,6 +314,14 @@ export async function toPendingToolsWithContext(
   return Promise.all(
     toolCalls.map(async (tc) => {
       let recipe: RecipeDto | null = null;
+      let replaces: ReplacedSlots | null = null;
+      if (tc.name === 'planMeals') {
+        try {
+          replaces = await replacedSlotsFor(db, userId, tc.arguments);
+        } catch {
+          replaces = null;
+        }
+      }
       const id = typeof tc.arguments.recipe_id === 'string' ? tc.arguments.recipe_id.trim() : '';
       if (tc.name === 'updateRecipe' && id) {
         try {
@@ -275,7 +332,7 @@ export async function toPendingToolsWithContext(
       }
       return {
         name: tc.name,
-        argsSummary: argsSummary(tc.name, tc.arguments, language, recipe),
+        argsSummary: argsSummary(tc.name, tc.arguments, language, recipe, replaces),
         id: tc.id,
       };
     }),

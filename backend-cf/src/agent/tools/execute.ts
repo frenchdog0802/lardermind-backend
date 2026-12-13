@@ -22,6 +22,9 @@ import {
   computePantrySoftReserve,
   computeWeekAvailability,
   createMealPlan,
+  deleteMealPlan,
+  plannedRowsInSlots,
+  type SlotRow,
   defaultSoftReserveRange,
   MEAL_NAME_REQUIRED_MESSAGE,
   MealPlanValidationError,
@@ -876,7 +879,14 @@ async function executePlanMeals(
   const recipesCache: { rows?: RecipeRow[] } = {};
   const linkedIds = new Set<string>();
   const createdRecipeIds = new Set<string>();
+  // Default REPLACE: existing PLANNED rows in the same date + meal_type are removed when the
+  // slot is first written (soft reserves are derived from active rows, so deleting releases
+  // them). CONFIRMED / SKIPPED / other statuses are never touched. 'add' keeps everything.
+  const mode: 'replace' | 'add' = args.mode === 'add' ? 'add' : 'replace';
   const existingInSlot = await existingNamesInSlots(db, userId, slice);
+  const replaceRows = mode === 'replace' ? await plannedRowsInSlots(db, userId, slice) : new Map<string, SlotRow[]>();
+  const clearedSlots = new Set<string>();
+  const replaced: Array<{ serving_date: string; meal_type: string; meal_name: string }> = [];
   const alreadyPlanned: Array<{ serving_date: string; meal_type: string; meal_name: string }> = [];
   const normName = normalizeRecipeName;
   let servings: number | null = null;
@@ -925,7 +935,7 @@ async function executePlanMeals(
     }
     // Identical (date, meal_type, name) already on the calendar: skip, never duplicate.
     const existingNames = existingInSlot[servingDate]?.[mealType] ?? [];
-    if (existingNames.some((n) => normName(n) === normName(mealName))) {
+    if (mode === 'add' && existingNames.some((n) => normName(n) === normName(mealName))) {
       alreadyPlanned.push({ serving_date: servingDate, meal_type: mealType, meal_name: mealName });
       continue;
     }
@@ -975,6 +985,15 @@ async function executePlanMeals(
       }
     }
     try {
+      const slotKey = `${servingDate}|${mealType}`;
+      if (mode === 'replace' && !clearedSlots.has(slotKey)) {
+        clearedSlots.add(slotKey);
+        for (const old of replaceRows.get(slotKey) ?? []) {
+          if (await deleteMealPlan(db, userId, old.id)) {
+            replaced.push({ serving_date: old.serving_date, meal_type: old.meal_type, meal_name: old.meal_name });
+          }
+        }
+      }
       const row = await createMealPlan(db, userId, {
         meal_type: mealType,
         serving_date: servingDate,
@@ -1022,6 +1041,7 @@ async function executePlanMeals(
     mealsScheduled: created.length,
     mealsRequested: raw.length,
     alreadyPlanned: alreadyPlanned.length,
+    replacedCount: replaced.length,
     recipesCreated: createdRecipeIds.size,
     recipesLinked: linkedIds.size,
     byDate,
@@ -1040,6 +1060,14 @@ async function executePlanMeals(
       recipesCreated: createdRecipeIds.size,
       recipesLinked: linkedIds.size,
       byDate,
+      mode,
+      replacedCount: replaced.length,
+      replaced,
+      ...(replaced.length > 0
+        ? {
+            replaceNote: `${replaced.length} existing planned meal(s) in the same date/meal slots were replaced. Say so in one short sentence (e.g. "replaced N existing dinners").`,
+          }
+        : {}),
       existingInSlot,
       alreadyPlanned,
       alreadyPlannedCount: alreadyPlanned.length,

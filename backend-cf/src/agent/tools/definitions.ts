@@ -338,10 +338,16 @@ export const COOKING_TOOLS: LlmToolDefinition[] = [
     function: {
       name: 'planMeals',
       description:
-        'Schedule multiple dishes on the calendar (requires approval). Prefer over repeated addRecipeToMenu for multi-day plans. One entry per meal slot: put rice and sides into the main dish name (e.g. 「番茄炒蛋配白飯」) and their ingredients into that entry; the server folds same-slot sides (rice, 小菜, side dishes) into the main dish, and in dinner-only multi-day plans any extra dish too. Include every dish of the plan (max 28 entries per call; if more is requested, tell the user you are capping and never claim a full calendar write). Each dish is saved as a recipe on approval (linked to an existing recipe with the same name, else created in Uncategorized), so include ingredients and steps per dish. Result: recipesCreated, recipesLinked, created (saved rows), createdCount, requested, byDate {date: {meal_type: names}}, existingInSlot (meals already in those slots before this call; if non-empty tell the user duplicates were kept and nothing was overwritten), errors, truncated — report only what is in created/byDate and name anything not saved. Does not deduct pantry; soft-reserves only.',
+        'Schedule multiple dishes on the calendar (requires approval). Prefer over repeated addRecipeToMenu for multi-day plans. One entry per meal slot: put rice and sides into the main dish name (e.g. 「番茄炒蛋配白飯」) and their ingredients into that entry; the server folds same-slot sides (rice, 小菜, side dishes) into the main dish, and in dinner-only multi-day plans any extra dish too. Include every dish of the plan (max 28 entries per call; if more is requested, tell the user you are capping and never claim a full calendar write). Each dish is saved as a recipe on approval (linked to an existing recipe with the same name, else created in Uncategorized), so include ingredients and steps per dish. Result: recipesCreated, recipesLinked, created (saved rows), createdCount, requested, byDate {date: {meal_type: names}}, mode, replacedCount (existing PLANNED meals in the same date+meal_type slots that were replaced; if > 0 say in one sentence that N existing dinners were replaced), errors, truncated — report only what is in created/byDate and name anything not saved. Does not deduct pantry; soft-reserves only.',
       parameters: {
         type: 'object',
         properties: {
+          mode: {
+            type: 'string',
+            enum: ['replace', 'add'],
+            description:
+              "Default 'replace': existing PLANNED meals in the same date + meal_type slots are replaced by this plan (cooked/confirmed ones are never touched). Use 'add' ONLY when the user explicitly asks to add/keep existing meals (\"add another dinner\", \"also\", \"keep my existing\").",
+          },
           meals: {
             type: 'array',
             minItems: 1,

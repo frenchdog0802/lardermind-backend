@@ -68,7 +68,9 @@ describe('planMeals ledger (real SQL)', () => {
     expect(result.cardData?.mealsRequested).toBe(4);
     expect(Array.isArray(result.cardData?.meals)).toBe(true);
     expect(result.cardData?.recipeName).toBe('Braised Pork');
-    expect(await listMealPlans(db, U)).toHaveLength(7);
+    // Default mode replaces the PLANNED Leftover Soup in the dinner slot; lunch + skipped stay.
+    expect(body.replacedCount).toBe(1);
+    expect(await listMealPlans(db, U)).toHaveLength(6);
   });
 
   it('flags partial saves so the model cannot claim everything was scheduled', async () => {
@@ -99,6 +101,7 @@ describe('planMeals ledger (real SQL)', () => {
     expect(first.alreadyPlanned).toEqual([]);
 
     const second = await executeTool(db, U, 'planMeals', {
+      mode: 'add',
       meals: [
         { ...meals[0], meal_name: ' tomato  egg ' },
         meals[1]!,
