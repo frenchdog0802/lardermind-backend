@@ -48,11 +48,13 @@ function parseIngredients(raw: unknown): RecipeIngredientInput[] {
     if (!row) continue;
     const name = typeof row.name === 'string' ? row.name.trim() : '';
     if (!name) continue;
-    const quantity = parseQuantity(row.quantity);
+    const note = typeof row.amount_note === 'string' ? row.amount_note.trim() : '';
+    const quantity = parseQuantity(row.quantity) ?? (note ? 0 : null);
     if (quantity === null) continue;
     const unit =
-      typeof row.unit === 'string' && row.unit.trim() ? row.unit.trim() : 'pcs';
+      typeof row.unit === 'string' && row.unit.trim() ? row.unit.trim() : note ? '' : 'pcs';
     const ing: RecipeIngredientInput = { name, quantity, unit };
+    if (note) ing.amount_note = note;
     if (typeof row.ingredient_id === 'string' && row.ingredient_id.trim()) {
       ing.ingredient_id = row.ingredient_id.trim();
     }

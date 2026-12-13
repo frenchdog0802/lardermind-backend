@@ -1,6 +1,6 @@
 import { nowUnixSeconds } from '../lib/time';
 import { ensureUncategorizedFolder } from './folder';
-import { splitVagueName } from './units';
+import { splitVagueName, vagueIngredient } from './units';
 import { selectInChunks, type PageParams } from './sql-utils';
 
 export type RecipeRow = {
@@ -48,6 +48,8 @@ export type RecipeIngredientInput = {
   quantity: number;
   unit: string;
   ingredient_id?: string;
+  /** Vague amount ("少許", "to taste"). Clean `name` + note; stored internally as a name suffix. */
+  amount_note?: string;
 };
 
 export type RecipeInput = {
@@ -97,16 +99,13 @@ export function instructionsFromText(raw: string): string[] {
 }
 
 function toIngredientDto(row: RecipeIngredientRow): RecipeIngredientDto {
-  const dto: RecipeIngredientDto = {
-    name: row.name,
-    quantity: quantityFromRow(row.quantity),
-    unit: row.unit ?? 'pcs',
-  };
+  const quantity = quantityFromRow(row.quantity);
+  const vague = quantity === 0 ? splitVagueName(row.name) : null;
+  // Vague lines expose a CLEAN name + amount_note, quantity 0 and unit '' (never "name（少許）0").
+  const dto: RecipeIngredientDto = vague
+    ? { name: vague.base || row.name, quantity: 0, unit: '', amount_note: vague.note }
+    : { name: row.name, quantity, unit: row.unit ?? 'pcs' };
   if (row.ingredient_id) dto.ingredient_id = row.ingredient_id;
-  if (dto.quantity === 0) {
-    const vague = splitVagueName(row.name);
-    if (vague) dto.amount_note = vague.note;
-  }
   return dto;
 }
 
@@ -191,15 +190,19 @@ function buildIngredientRows(
   recipeId: string,
   ingredients: RecipeIngredientInput[],
 ): RecipeIngredientRow[] {
-  return ingredients.map((ing, i) => ({
+  return ingredients.map((ing, i) => {
+    // Accept clean name + amount_note, or an old-style name with a "（少許）" suffix.
+    const vague = vagueIngredient(ing);
+    return {
     id: crypto.randomUUID(),
     recipe_id: recipeId,
-    name: ing.name,
-    quantity: String(ing.quantity),
-    unit: ing.unit,
+    name: vague ? vague.name : ing.name,
+    quantity: vague ? '0' : String(ing.quantity),
+    unit: vague ? '' : ing.unit,
     ingredient_id: ing.ingredient_id ?? null,
     sort_order: i,
-  }));
+    };
+  });
 }
 
 function insertIngredientStatements(

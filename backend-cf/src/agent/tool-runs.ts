@@ -325,12 +325,14 @@ const NARRATION_PATTERNS: RegExp[] = [
   /^the app (?:stored|saved|converted|recorded)\b|\bits own conversions?\b/i,
   // Shopping storage mechanics for vague items are never explained to the user.
   /\bneeds? (?:a |an )?(?:number|quantity|amount)\b|\bplace-?holders?\b|\bwithout a (?:number|quantity)\b/i,
+  // Never claim numeric amounts for vague items (or discuss that they have none): they are just "to taste".
+  /\b(?:without|with no|no)\s+(?:any\s+)?(?:numeric|numerical|specific|exact)\s+(?:amounts?|quantit(?:y|ies)|numbers?)\b|\b(?:default|dummy|nominal|numeric|numerical)\s+(?:amounts?|quantit(?:y|ies)|values?)\b|\bas written in the recipe\b|\b(?:set|added|listed|saved)\b[^.!?\n]{0,40}\b(?:as|at|with)\s+1\s*(?:pcs?|piece|pieces|unit)\b/i,
   // zh
   /^(?:使用者|用戶|用户)(?:沒有|没有|未)/,
   /^(?:我先|我會先|我会先|我修正|我已修正|我重新|我再試|我再试|我將|我将|我預設|我预设)/,
   /^(?:只有一道|只有一個|只有一个|直接讀取|直接读取|偏好無特殊|偏好无特殊|庫存是空的|库存是空的)/,
   /(?:參數|参数|schema|驗證|验证|重新送出|重試|重试)/i,
-  /預留數字|预留数字|佔位|占位|需要(?:一個|一个)?(?:數字|数字|數量|数量)|每(?:個|个|項|项).{0,8}(?:數字|数字|數量|数量)/,
+  /(?:沒有|没有|無|无|未)(?:附上|標示|标示|加上|填)?(?:具體|具体|數字|数字|數值|数值|明確|明确)[^。！？\n]{0,6}(?:數量|数量|數字|数字|份量|分量)|預設數量|预设数量|預留數字|预留数字|佔位|占位|需要(?:一個|一个)?(?:數字|数字|數量|数量)|每(?:個|个|項|项).{0,8}(?:數字|数字|數量|数量)/,
   /存檔後的.{0,30}(?:明確的量|以.{0,6}記錄)|存档后的.{0,30}(?:明确的量|以.{0,6}记录)/,
 ];
 

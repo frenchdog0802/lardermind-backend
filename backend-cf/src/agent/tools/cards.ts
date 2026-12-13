@@ -34,6 +34,7 @@ export function recipeCreatedCardData(recipe: {
             ? { quantity: ing.quantity as string | number }
             : {}),
           ...(typeof ing.unit === 'string' && ing.unit ? { unit: ing.unit } : {}),
+          ...(typeof ing.amount_note === 'string' && ing.amount_note ? { amount_note: ing.amount_note } : {}),
         };
       })
       .filter((i) => i.name),

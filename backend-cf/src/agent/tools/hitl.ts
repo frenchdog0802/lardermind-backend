@@ -1,6 +1,6 @@
 import type { ParsedToolCall } from '../../lib/llm-chat';
 import { DEFAULT_CHAT_LANGUAGE, t, type ChatLanguage } from '../language';
-import { roundDisplayQuantity } from '../../db/units';
+import { roundDisplayQuantity, splitVagueName, vagueIngredient } from '../../db/units';
 import { getRecipeDto, stripServesLine, type RecipeDto } from '../../db/recipe';
 import { plannedRowsInSlots } from '../../db/meal-plan';
 
@@ -31,11 +31,25 @@ function itemNameLabel(item: unknown): string {
   return '';
 }
 
+/** "black pepper 少許": clean name + the note for vague lines (never a number); null otherwise. */
+function vagueLabel(obj: Record<string, unknown>): string | null {
+  const v = vagueIngredient(obj);
+  if (v) {
+    const base = splitVagueName(v.name)?.base || v.name;
+    return `${base} ${v.note}`;
+  }
+  const noUnitZero = obj.quantity === 0 && !(typeof obj.unit === 'string' && obj.unit.trim());
+  if (noUnitZero && typeof obj.name === 'string' && obj.name.trim()) return obj.name.trim();
+  return null;
+}
+
 /** "Salt 18 g" when a quantity is known, otherwise just the name. */
 function itemQtyLabel(item: unknown): string {
   const name = itemNameLabel(item);
   if (!name || !item || typeof item !== 'object') return name;
   const obj = item as Record<string, unknown>;
+  const vague = vagueLabel(obj);
+  if (vague) return vague;
   if (typeof obj.quantity !== 'number' || !Number.isFinite(obj.quantity)) return name;
   const qty = Math.round(obj.quantity * 10) / 10;
   const unit = typeof obj.unit === 'string' ? obj.unit.trim() : '';
@@ -211,12 +225,15 @@ export function updateRecipeSummary(
       const nm = typeof ing.name === 'string' ? ing.name.trim() : '';
       if (!nm) continue;
       seen.add(key(nm));
-      const prev = old.get(key(nm));
-      const next = qtyLabel(ing.quantity, ing.unit);
-      if (!prev) changes.push(`+ ${nm} ${next}`);
+      const vague = vagueIngredient(ing);
+      const base = vague ? (splitVagueName(vague.name)?.base || nm) : nm;
+      const prev = old.get(key(base)) ?? old.get(key(nm));
+      seen.add(key(base));
+      const next = vague ? vague.note : qtyLabel(ing.quantity, ing.unit);
+      if (!prev) changes.push(`+ ${base} ${next}`.trim());
       else {
-        const before = qtyLabel(prev.quantity, prev.unit);
-        if (before !== next) changes.push(`${nm} ${before} → ${next}`);
+        const before = prev.amount_note ?? qtyLabel(prev.quantity, prev.unit);
+        if (before !== next) changes.push(`${base} ${before} → ${next}`);
       }
     }
     for (const [k, i] of old) if (!seen.has(k)) changes.push(`− ${i.name}`);

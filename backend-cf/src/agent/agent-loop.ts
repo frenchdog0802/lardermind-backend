@@ -481,7 +481,7 @@ async function runToolLoop(
   }
   if (turn.kind === 'interrupt') {
     const merged = cleanModelSegments(mergeStreamedText(streamed, turn.message), options.language ?? 'en');
-    return { ...turn, message: merged || t('approvalNeeded', options.language ?? 'en') };
+    return { ...turn, message: merged || t('approvalNeeded', options.uiLanguage ?? options.language ?? 'en') };
   }
   return turn;
 }
@@ -499,12 +499,15 @@ async function runToolLoopInner(
     isGuest?: boolean;
     previousAssistantText?: string | null;
     language?: ChatLanguage;
+    /** Client UI language: server-generated UI strings (status, approval sentence/summaries). */
+    uiLanguage?: ChatLanguage;
     profile?: LlmProfile;
     stream?: AgentStreamHooks;
     guardState?: { replaced: boolean };
   } = {},
 ): Promise<AgentTurnResult> {
   const language = options.language ?? 'en';
+  const uiLanguage = options.uiLanguage ?? language;
   const hooks = options.stream;
   const profile = options.profile ?? 'chat';
   const cardEvents: ToolCardEvent[] = [];
@@ -543,7 +546,7 @@ async function runToolLoopInner(
   if (challenged && !options.isGuest) {
     forced = await runForcedRead(messages, originalUserMessage, language, (name, args) =>
       runExecute(db, userId, name, args), (tool) => {
-        hooks?.onStatus?.({ tool, message: toolStatusMessage(tool, language) });
+        hooks?.onStatus?.({ tool, message: toolStatusMessage(tool, uiLanguage) });
       });
     if (forced) messages.push({ role: 'system', content: challengeInstruction(forced) });
   }
@@ -569,7 +572,7 @@ async function runToolLoopInner(
       ...(hooks?.onStatus
         ? {
             onToolStart: (name: string) => {
-              const message = toolStatusMessage(name, language);
+              const message = toolStatusMessage(name, uiLanguage);
               if (earlyStatus.has(message)) return;
               earlyStatus.add(message);
               hooks.onStatus?.({ tool: name, message });
@@ -664,7 +667,7 @@ async function runToolLoopInner(
     if (hooks?.onStatus) {
       const seen = new Set<string>();
       for (const tc of result.toolCalls) {
-        const message = toolStatusMessage(tc.name, language);
+        const message = toolStatusMessage(tc.name, uiLanguage);
         if (seen.has(message) || earlyStatus.has(message)) continue;
         seen.add(message);
         hooks.onStatus({ tool: tc.name, message });
@@ -697,7 +700,7 @@ async function runToolLoopInner(
         createdAt,
         interruptId: crypto.randomUUID(),
         expiresAt: createdAt + HITL_PENDING_TTL_SECONDS,
-        pendingTools: await toPendingToolsWithContext(db, userId, toolCalls, language),
+        pendingTools: await toPendingToolsWithContext(db, userId, toolCalls, uiLanguage),
         toolCalls: toolCalls.map((tc) => ({
           id: tc.id,
           name: tc.name,
@@ -710,7 +713,7 @@ async function runToolLoopInner(
       await setPendingInterrupt(db, userId, sessionId, pending);
       return {
         kind: 'interrupt',
-        message: t('approvalNeeded', language),
+        message: t('approvalNeeded', uiLanguage),
         data: {
           sessionId,
           interruptId: interruptIdOf(pending),
@@ -771,6 +774,7 @@ async function continueAfterApproval(
   execute: ExecuteToolFn,
   language: ChatLanguage = 'en',
   profile: LlmProfile = 'chat',
+  uiLanguage: ChatLanguage = language,
 ): Promise<ContinueResult> {
   const user = await findUserById(db, userId);
   const isGuest = isGuestUserRow(user ?? null);
@@ -839,7 +843,7 @@ async function continueAfterApproval(
         createdAt,
         interruptId: crypto.randomUUID(),
         expiresAt: createdAt + HITL_PENDING_TTL_SECONDS,
-        pendingTools: await toPendingToolsWithContext(db, userId, toolCalls, language),
+        pendingTools: await toPendingToolsWithContext(db, userId, toolCalls, uiLanguage),
         toolCalls: toolCalls.map((tc) => ({
           id: tc.id,
           name: tc.name,
@@ -852,7 +856,7 @@ async function continueAfterApproval(
       // Only the fixed localized approval sentence: model text beside a tool call is narration.
       return {
         kind: 'interrupt',
-        message: t('approvalNeeded', language),
+        message: t('approvalNeeded', uiLanguage),
         pending,
         priorCard: aggregateCard(cardEvents),
       };
@@ -888,6 +892,11 @@ function pendingLanguage(
   );
 }
 
+/** Server-generated UI strings follow the client UI language (`language`), else the reply language. */
+function uiLanguageOf(explicit: string | undefined, fallback: ChatLanguage): ChatLanguage {
+  return normalizeChatLanguage(explicit) ?? fallback;
+}
+
 function pendingBusyResult(
   pending: PendingInterrupt,
   sessionId: string,
@@ -895,7 +904,7 @@ function pendingBusyResult(
 ): AgentTurnResult {
   return {
     kind: 'interrupt',
-    message: t('pendingReminder', pendingLanguage(pending, explicitLanguage)),
+    message: t('pendingReminder', uiLanguageOf(explicitLanguage, pendingLanguage(pending, explicitLanguage))),
     data: {
       sessionId,
       interruptId: interruptIdOf(pending),
@@ -1057,6 +1066,7 @@ export async function runAgentTurn(
       {
         isGuest,
         language,
+        uiLanguage: uiLanguageOf(input.language, language),
         previousAssistantText,
         profile,
         stream: input.stream,
@@ -1456,7 +1466,7 @@ export async function resumeAgentTurn(
   }
 
   if (decision === 'expire') {
-    const response = fallbackFromResults('expire', interruptId, [], pendingLanguage(pending, input.language));
+    const response = fallbackFromResults('expire', interruptId, [], uiLanguageOf(input.language, pendingLanguage(pending, input.language)));
     await persistResumeOutcome(db, input, claimToken, {
       interruptId,
       phase: 'complete',
@@ -1527,6 +1537,7 @@ export async function resumeAgentTurn(
           execute,
           pendingLanguage(pending, input.language),
           pending.profile ?? 'chat',
+          uiLanguageOf(input.language, pendingLanguage(pending, input.language)),
         );
         if (continued.kind === 'interrupt') {
           // The model needs another approved step (e.g. planMeals after createRecipe).
@@ -1573,7 +1584,7 @@ export async function resumeAgentTurn(
         response.data = card.data;
       }
     } catch {
-      response = fallbackFromResults(decision, interruptId, toolResults, pendingLanguage(pending, input.language));
+      response = fallbackFromResults(decision, interruptId, toolResults, uiLanguageOf(input.language, pendingLanguage(pending, input.language)));
     }
 
     await insertHitlOutcomeMessage(db, {

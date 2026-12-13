@@ -118,9 +118,11 @@ function flagFromRow(row: ShoppingListItemRow): boolean {
  * The vague-amount note of a row: the stored amount_note, else the suffix of a legacy
  * round-6d placeholder name ("salt (to taste)", 1 pcs). null for numeric rows.
  */
-export function rowVagueNote(row: Pick<ShoppingListItemRow, 'name' | 'amount_note'>): string | null {
+export function rowVagueNote(row: Pick<ShoppingListItemRow, 'name' | 'amount_note'> & { quantity?: string | null }): string | null {
   const stored = row.amount_note?.trim();
-  if (stored) return stored;
+  // A row with a real quantity is numeric even if a stale note survived an update.
+  const q = 'quantity' in row ? Number((row as { quantity?: string | null }).quantity ?? 0) : 0;
+  if (stored) return Number.isFinite(q) && q > 0 ? null : stored;
   return splitVagueName(row.name)?.note ?? null;
 }
 
@@ -516,10 +518,17 @@ export async function updateShoppingListItem(
     if (!current) return null;
     throw new VersionConflictError(current);
   }
-  if (patch.amount_note !== undefined) {
+  // A numeric quantity update clears a leftover note unless the caller sets one explicitly.
+  const noteToWrite =
+    patch.amount_note !== undefined
+      ? patch.amount_note
+      : quantity > 0 && existing.amount_note
+        ? null
+        : undefined;
+  if (noteToWrite !== undefined) {
     await db
       .prepare(`UPDATE shopping_list_items SET amount_note = ? WHERE id = ? AND user_id = ?`)
-      .bind(patch.amount_note, id, userId)
+      .bind(noteToWrite, id, userId)
       .run();
   }
   return getShoppingListItem(db, userId, id);

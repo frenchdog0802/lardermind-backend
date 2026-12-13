@@ -6,7 +6,7 @@ import {
 } from '../lib/safe-error';
 import { formatSseEvent, sseResponse } from '../lib/sse';
 import { runAgentTurn } from './agent-loop';
-import { resolveChatLanguage, t } from './language';
+import { normalizeChatLanguage, resolveChatLanguage, t } from './language';
 import { maybeAutoTitleSession } from './auto-title';
 
 type StreamChatInput = {
@@ -59,7 +59,9 @@ export function streamCookingChat(env: Env, input: StreamChatInput): Response {
   // Text streamed so far, to know whether the final reply was already shown.
   let streamedText = '';
 
-  const statusLanguage = resolveChatLanguage(input.language, [input.message]);
+  // Status text is a UI string: it follows the client UI language (`language`), falling back to the
+  // message language. The reply language logic (runAgentTurn) is unchanged.
+  const statusLanguage = normalizeChatLanguage(input.language) ?? resolveChatLanguage(undefined, [input.message]);
 
   const run = (async () => {
     try {

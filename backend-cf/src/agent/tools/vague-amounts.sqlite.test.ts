@@ -45,9 +45,9 @@ describe('vague amounts', () => {
     const [r] = await listRecipes(db, U);
     const dto = await getRecipeDto(db, U, r!.id);
     const byName = Object.fromEntries(dto!.ingredients.map((i) => [i.name, i]));
-    expect(byName['黑胡椒（少許）']).toMatchObject({ quantity: 0, unit: '', amount_note: '少許' });
-    expect(byName['黑胡椒粉（少許）']).toMatchObject({ quantity: 0, unit: '', amount_note: '少許' });
-    expect(byName['salt (to taste)']).toMatchObject({ quantity: 0, unit: '', amount_note: 'to taste' });
+    expect(byName['黑胡椒']).toMatchObject({ quantity: 0, unit: '', amount_note: '少許' });
+    expect(byName['黑胡椒粉']).toMatchObject({ quantity: 0, unit: '', amount_note: '少許' });
+    expect(byName['salt']).toMatchObject({ quantity: 0, unit: '', amount_note: 'to taste' });
     expect(byName['beef']).toMatchObject({ quantity: 300, unit: 'g' });
     expect(JSON.stringify(dto)).not.toMatch(/converted|3 g/);
   });

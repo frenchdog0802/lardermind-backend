@@ -667,6 +667,7 @@ export function ingredientInputsFromArgs(
         name: vague.name,
         quantity: 0,
         unit: '',
+        amount_note: vague.note,
         ...(typeof obj.ingredient_id === 'string' ? { ingredient_id: obj.ingredient_id } : {}),
       });
       continue;
