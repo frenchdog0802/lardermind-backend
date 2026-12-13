@@ -374,6 +374,66 @@ export function cookedStateFactor(
   return f === 'dry' ? 1 / dryPerCooked : dryPerCooked;
 }
 
+// ---------------------------------------------------------------------------
+// Count <-> mass: default per-piece weights (grams) by canonical ingredient key
+// ---------------------------------------------------------------------------
+
+const PIECE_GRAMS: Record<string, number> = {
+  tomato: 120, potato: 170, 'sweet potato': 200, carrot: 80, 'bell pepper': 150, zucchini: 200,
+  onion: 150, 'red onion': 150, lemon: 60, lime: 45, egg: 50, salmon: 150, 'chicken breast': 200,
+  'chicken thigh': 150, 'pork chop': 150, 'beef steak': 250, eggplant: 250, cucumber: 200,
+  mushroom: 20, shiitake: 15, avocado: 170, apple: 180, orange: 180, banana: 120, pear: 180,
+  broccoli: 300, cauliflower: 600, cabbage: 900, 'napa cabbage': 900, 'bok choy': 100,
+  corn: 250, ginger: 30, chili: 10, 'green onion': 15, garlic: 40, celery: 40, leek: 150,
+  shallot: 30, radish: 400, 'tofu': 300, sausage: 80, bacon: 15, ham: 20, bread: 30,
+  tortilla: 40, 'canned tomato': 400, 'canned tuna': 150, 'coconut milk': 400,
+  'shrimp': 15, 'lamb': 150,
+};
+/** Unit-specific weights: "garlic" is a bulb per piece but 5 g per clove. */
+const UNIT_GRAMS: Record<string, number> = {
+  'garlic|clove': 5, 'green onion|stalk': 15, 'celery|stalk': 40, 'bread|slice': 30,
+  'bacon|slice': 15, 'ham|slice': 20, 'ginger|slice': 3, 'lemon|slice': 10, 'tofu|slice': 30,
+  'broccoli|bunch': 300, 'green onion|bunch': 100, 'cilantro|bunch': 50, 'parsley|bunch': 50,
+  'bok choy|bunch': 300, 'spinach|bunch': 300, 'canned tomato|can': 400, 'canned tuna|can': 150,
+  'coconut milk|can': 400, 'corn|can': 400, 'chickpea|can': 400, 'black bean|can': 400,
+};
+
+/** Grams for ONE `unit` (a count unit) of the named ingredient; null when unknown. */
+export function gramsPerCountUnit(name: string | null | undefined, unit: string | null | undefined): number | null {
+  const u = canonicalUnit(unit);
+  if (!u || unitKind(u) !== 'count') return null;
+  const key = canonicalIngredientKey(name);
+  const specific = UNIT_GRAMS[`${key}|${u}`];
+  if (specific != null) return specific;
+  // Only a bare piece (pcs) falls back to the per-piece table; clove/can/slice/... must be listed.
+  return u === 'pcs' ? (PIECE_GRAMS[key] ?? null) : null;
+}
+
+/**
+ * Sum two amounts of the SAME ingredient. Convertible units (weight/volume/density, cooked rice)
+ * sum in a's unit. When one side is a count and the other a mass, the count is converted with
+ * the default weight table and the sum is in the mass unit (display-rounded). Null when
+ * unknown (e.g. no per-piece weight): callers keep the rows separate.
+ */
+export function combineQuantities(
+  a: { qty: number; unit: string | null | undefined; name: string },
+  b: { qty: number; unit: string | null | undefined; name: string },
+): { qty: number; unit: string } | null {
+  const direct = convertQtyBetweenItems(b.qty, b.unit, a.unit, b.name, a.name);
+  if (direct != null) return { qty: a.qty + direct, unit: a.unit?.trim() || 'pcs' };
+  const ka = unitKind(a.unit);
+  const kb = unitKind(b.unit);
+  const mass = ka === 'weight' ? a : kb === 'weight' ? b : null;
+  const count = ka === 'count' ? a : kb === 'count' ? b : null;
+  if (!mass || !count || mass === count) return null;
+  const per = gramsPerCountUnit(count.name, count.unit);
+  const massUnit = canonicalUnit(mass.unit)!;
+  if (per == null) return null;
+  const countInMass = standardConvert(count.qty * per, 'g', massUnit);
+  if (countInMass == null) return null;
+  return { qty: roundDisplayQuantity(mass.qty + countInMass, massUnit), unit: massUnit };
+}
+
 /**
  * convertQty between two *named* items: unit conversion plus the cooked <-> dry ratio.
  * Count units do not take the cooked factor. Null when not convertible.

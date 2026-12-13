@@ -11,8 +11,14 @@ import { selectInChunks } from './sql-utils';
 import {
   canonicalIngredientKey,
   canonicalRiceName,
-  convertQtyBetweenItems,
+  canonicalUnit,
+  combineQuantities,
+  gramsPerCountUnit,
+  standardConvert,
+  unitKind,
   cookState,
+  splitVagueName,
+  vagueAmountNote,
 } from './units';
 
 export type ShoppingListItemRow = {
@@ -231,6 +237,11 @@ export async function mergeAddShoppingListItem(
   userId: string,
   input: ShoppingListItemInput,
 ): Promise<{ item: ShoppingListItemRow; merged: boolean }> {
+  // A vague amount ("醬油（少許）", "salt (to taste)") is one unit to buy: 1 pcs, clean name,
+  // never an inferred "1 l" / "1 g".
+  const vague = splitVagueName(input.name.trim());
+  if (vague?.base) input = { ...input, name: vague.base, quantity: 1, unit: 'pcs' };
+  else if (vagueAmountNote(input.unit) || vagueAmountNote(input.quantity)) input = { ...input, quantity: 1, unit: 'pcs' };
   const unit = normalizeShoppingUnit(input.unit);
   const canonicalName = canonicalRiceName(input.name);
   if (canonicalName !== input.name) input = { ...input, name: canonicalName };
@@ -251,30 +262,28 @@ export async function mergeAddShoppingListItem(
     (r) => normalizeShoppingUnit(r.unit).toLowerCase() === unit.toLowerCase(),
   );
   let existing: ShoppingListItemRow | null = null;
-  let addQty = input.quantity;
+  let combined: { qty: number; unit: string } | null = null;
   for (const row of [...sameUnit, ...candidates.filter((r) => !sameUnit.includes(r))]) {
-    const converted = convertQtyBetweenItems(
-      input.quantity,
-      unit,
-      normalizeShoppingUnit(row.unit),
-      input.name,
-      canonicalRiceName(row.name),
+    // Convertible units sum in the row's unit; a count + a mass (3 pcs tomato + 300 g) sum into
+    // ONE row in the mass unit via the default per-piece weights.
+    const c = combineQuantities(
+      { qty: quantityFromRow(row.quantity), unit: normalizeShoppingUnit(row.unit), name: canonicalRiceName(row.name) },
+      { qty: input.quantity, unit, name: input.name },
     );
-    if (converted !== null) {
+    if (c) {
       existing = row;
-      addQty = converted;
+      combined = c;
       break;
     }
   }
-  if (!existing) {
+  if (!existing || !combined) {
     const item = await createShoppingListItem(db, userId, { ...input, unit });
     return { item, merged: false };
   }
 
-  const existingQty = quantityFromRow(existing.quantity);
   const updated = await updateShoppingListItem(db, userId, existing.id, {
-    quantity: Math.round((existingQty + addQty) * 10000) / 10000,
-    unit: normalizeShoppingUnit(existing.unit),
+    quantity: Math.round(combined.qty * 10000) / 10000,
+    unit: combined.unit,
   });
   if (!updated) {
     throw new Error('Failed to merge shopping list item');
@@ -313,30 +322,26 @@ export async function collapseShoppingDuplicates(
   for (const group of byKey.values()) {
     if (group.length < 2) continue;
     // Survivors: one per distinct (non-convertible) unit family, in creation order.
-    const survivors: Array<{ row: ShoppingListItemRow; qty: number; touched: boolean }> = [];
+    const survivors: Array<{ row: ShoppingListItemRow; qty: number; unit: string; touched: boolean }> = [];
     for (const row of group) {
       const qty = quantityFromRow(row.quantity);
-      let target: { row: ShoppingListItemRow; qty: number; touched: boolean } | null = null;
-      let add = qty;
-      for (const s of survivors) {
-        const conv = convertQtyBetweenItems(
-          qty,
-          normalizeShoppingUnit(row.unit),
-          normalizeShoppingUnit(s.row.unit),
-          canonicalRiceName(row.name),
-          canonicalRiceName(s.row.name),
+      let target: (typeof survivors)[number] | null = null;
+      for (const sv of survivors) {
+        const c = combineQuantities(
+          { qty: sv.qty, unit: sv.unit, name: canonicalRiceName(sv.row.name) },
+          { qty, unit: normalizeShoppingUnit(row.unit), name: canonicalRiceName(row.name) },
         );
-        if (conv !== null) {
-          target = s;
-          add = conv;
+        if (c) {
+          sv.qty = c.qty;
+          sv.unit = c.unit;
+          target = sv;
           break;
         }
       }
       if (!target) {
-        survivors.push({ row, qty, touched: false });
+        survivors.push({ row, qty, unit: normalizeShoppingUnit(row.unit), touched: false });
         continue;
       }
-      target.qty += add;
       target.touched = true;
       if (await deleteShoppingListItem(db, userId, row.id).then((r) => r.status === 'deleted')) removed += 1;
     }
@@ -344,6 +349,7 @@ export async function collapseShoppingDuplicates(
       if (!s.touched) continue;
       await updateShoppingListItem(db, userId, s.row.id, {
         quantity: Math.round(s.qty * 10000) / 10000,
+        unit: s.unit,
       });
     }
   }
@@ -484,6 +490,27 @@ async function loadShoppingRows(
   return map;
 }
 
+/** Count <-> mass via default piece weights (pantry check-off); null when not applicable. */
+function countMassQty(qty: number, from: string | null | undefined, to: string | null | undefined, name: string): number | null {
+  const kf = unitKind(from);
+  const kt = unitKind(to);
+  if (kf === 'count' && kt === 'weight') {
+    const per = gramsPerCountUnit(name, from);
+    return per == null ? null : standardConvert(qty * per, 'g', canonicalUnit(to));
+  }
+  if (kf === 'weight' && kt === 'count') {
+    const per = gramsPerCountUnit(name, to);
+    const g = standardConvert(qty, canonicalUnit(from), 'g');
+    return per == null || g == null ? null : g / per;
+  }
+  return null;
+}
+
+/** Quantity in the pantry row's unit, including count <-> mass for known ingredients. */
+function pantryQty(qty: number, from: string | null | undefined, to: string | null | undefined, name: string): number {
+  return countMassQty(qty, from, to, name) ?? quantityInPantryUnit(qty, from, to);
+}
+
 /** In-memory pantry used while a batch is planned; mirrors the rows the batch will write. */
 class PantryWorkingSet {
   private rows: PantryItemRow[];
@@ -500,7 +527,9 @@ class PantryWorkingSet {
     const key = canonicalIngredientKey(name);
     return (
       this.rows.find(
-        (r) => canonicalIngredientKey(r.name) === key && unitsCompatible(r.unit, unit),
+        (r) =>
+          canonicalIngredientKey(r.name) === key &&
+          (unitsCompatible(r.unit, unit) || countMassQty(1, unit, r.unit, name) != null),
       ) ?? null
     );
   }
@@ -549,7 +578,7 @@ function planPantryMergeAdd(
   const hasUnit = Boolean(existing.unit?.trim());
   const unit = hasUnit ? existing.unit : input.unit || 'pcs';
   const addQty = hasUnit
-    ? quantityInPantryUnit(input.quantity, input.unit, existing.unit)
+    ? pantryQty(input.quantity, input.unit, existing.unit, input.name)
     : input.quantity;
   existing.quantity = String(existingQty + addQty);
   existing.unit = unit;
@@ -578,7 +607,7 @@ function planPantryUndo(
     pantry.findByNameCi(name);
   if (!row) return;
   const available = quantityFromRow(row.quantity);
-  const remove = quantityInPantryUnit(quantity, unit, row.unit);
+  const remove = pantryQty(quantity, unit, row.unit, name);
   const newQty = available - remove;
   if (newQty <= 1e-9) {
     writes.push(

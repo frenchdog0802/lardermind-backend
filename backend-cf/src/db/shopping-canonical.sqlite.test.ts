@@ -55,8 +55,8 @@ describe('shopping list merges across languages', () => {
 
   it('keeps incompatible units separate and honours canonical_en', async () => {
     const { db } = setup();
-    await add(db, 'Eggs', 6, 'pcs');
-    await add(db, '雞蛋', 500, 'g');
+    await add(db, 'Milk', 6, 'pcs');
+    await add(db, '牛奶', 500, 'g');
     expect(await listShoppingListItems(db, U)).toHaveLength(2);
     await add(db, 'Truffle', 1, 'pcs');
     const m = await add(db, '松露', 1, 'pcs', { canonical_en: 'truffles' });
@@ -141,5 +141,62 @@ describe('plan flow shopping dedupes across languages', () => {
     expect(eggs).toHaveLength(1);
     expect(Number(eggs[0]!.quantity)).toBe(5);
     expect(rows.filter((x) => /tomato|番茄/i.test(x.name))).toHaveLength(1);
+  });
+});
+
+describe('round 6d: EN then ZH weekly plan lands on one line per canonical ingredient', () => {
+  const EN: Array<[string, number, string]> = [
+    ['potato', 3, 'pcs'], ['baby potato', 300, 'g'], ['carrot', 3, 'pcs'], ['tomato', 3, 'pcs'],
+    ['bell pepper', 1, 'pcs'], ['zucchini', 2, 'pcs'], ['salmon fillet', 300, 'g'],
+    ['canned diced tomatoes', 1, 'can'], ['beef stew meat', 400, 'g'], ['ground pork', 300, 'g'],
+  ];
+  const ZH: Array<[string, number, string]> = [
+    ['馬鈴薯', 500, 'g'], ['紅蘿蔔', 250, 'g'], ['番茄', 300, 'g'], ['彩椒', 150, 'g'], ['櫛瓜', 200, 'g'],
+    ['鮭魚排', 2, 'pcs'], ['番茄罐頭', 1, 'can'], ['牛肉', 300, 'g'], ['豬絞肉', 200, 'g'],
+  ];
+
+  it('merge-on-add: one row each, oldest (English) name, count + mass summed in grams', async () => {
+    const { db } = setup();
+    for (const [n, q, u] of EN) await add(db, n, q, u);
+    for (const [n, q, u] of ZH) await add(db, n, q, u);
+    const rows = await listShoppingListItems(db, U);
+    expect(rows).toHaveLength(EN.length - 1); // potato + baby potato collapse into one as well
+    const byName = new Map(rows.map((r) => [r.name, r]));
+    const get = (n: string) => byName.get(n)!;
+    expect(rows.every((r) => !/[\u3400-\u9fff]/.test(r.name))).toBe(true);
+    // potato 3 pcs (510 g) + 300 g baby potato + 500 g
+    expect([get('potato').unit, Number(get('potato').quantity)]).toEqual(['g', 1310]);
+    expect([get('carrot').unit, Number(get('carrot').quantity)]).toEqual(['g', 490]); // 240 + 250
+    expect([get('tomato').unit, Number(get('tomato').quantity)]).toEqual(['g', 660]); // 360 + 300
+    expect([get('bell pepper').unit, Number(get('bell pepper').quantity)]).toEqual(['g', 300]);
+    expect([get('zucchini').unit, Number(get('zucchini').quantity)]).toEqual(['g', 600]);
+    expect([get('salmon fillet').unit, Number(get('salmon fillet').quantity)]).toEqual(['g', 600]);
+    expect([get('canned diced tomatoes').unit, Number(get('canned diced tomatoes').quantity)]).toEqual(['can', 2]);
+    expect(Number(get('beef stew meat').quantity)).toBe(700);
+    expect(Number(get('ground pork').quantity)).toBe(500);
+  });
+
+  it('merge-on-read collapses already-duplicated rows (checked rows untouched), idempotent', async () => {
+    const { db } = setup();
+    for (const [n, q, u] of [...EN, ...ZH]) await createShoppingListItem(db, U, { name: n, quantity: q, unit: u });
+    await createShoppingListItem(db, U, { name: '馬鈴薯', quantity: 1, unit: 'kg', checked: true });
+    const removed = await collapseShoppingDuplicates(db, U);
+    expect(removed).toBe(10);
+    const rows = await listShoppingListItems(db, U);
+    expect(rows.filter((r) => r.checked === 0)).toHaveLength(9);
+    expect(rows.filter((r) => r.checked === 1)).toHaveLength(1);
+    const tomato = rows.find((r) => r.name === 'tomato')!;
+    expect([tomato.unit, Number(tomato.quantity)]).toEqual(['g', 660]);
+    expect(await collapseShoppingDuplicates(db, U)).toBe(0);
+  });
+
+  it('count without a known weight stays separate; vague amounts are 1 pcs with a clean name', async () => {
+    const { db } = setup();
+    await add(db, 'Truffle', 2, 'pcs');
+    expect((await add(db, '松露', 50, 'g', { canonical_en: 'truffle' })).merged).toBe(false);
+    const v = await add(db, '醬油（少許）', 0, '', {});
+    expect([v.item.name, v.item.unit, Number(v.item.quantity)]).toEqual(['醬油', 'pcs', 1]);
+    const v2 = await add(db, 'Salt', 1, 'to taste');
+    expect([v2.item.unit, Number(v2.item.quantity)]).toEqual(['pcs', 1]);
   });
 });
