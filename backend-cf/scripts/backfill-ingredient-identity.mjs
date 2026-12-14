@@ -1,15 +1,17 @@
 #!/usr/bin/env node
-// One-off, idempotent backfill for migration 0018 (ingredient identity). STAGING / LOCAL ONLY.
+// One-off, idempotent backfill for migration 0018 (ingredient identity).
+// Staging / local by default; production requires the explicit --confirm-production opt-in.
 //
 //   node scripts/backfill-ingredient-identity.mjs --env staging            # DRY RUN (default)
 //   node scripts/backfill-ingredient-identity.mjs --env staging --apply    # write
 //   node scripts/backfill-ingredient-identity.mjs --local [--db lardermind] [--apply]
+//   node scripts/backfill-ingredient-identity.mjs --env production --confirm-production [--apply]
+//     (production = top-level wrangler env, D1 "lardermind", `--remote`; dry run unless --apply)
 //
 // Apply migration 0018 first. The script reads the rows through `wrangler d1 execute --json`,
 // plans the changes with src/db/backfill-identity.ts (legacy name suffixes -> amount_note,
 // canonical_key, folders.system_key, duplicate shopping rows collapsed) and, with --apply,
-// executes the generated SQL. Re-running it plans zero statements. Production is NOT supported.
-import { spawnSync } from 'node:child_process';
+// executes the generated SQL. Re-running it plans zero statements.import { spawnSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
@@ -27,17 +29,35 @@ const opt = (n) => {
 const envName = opt('--env');
 const local = flag('--local');
 const apply = flag('--apply');
-if (local === (envName !== undefined) || (envName !== undefined && envName !== 'staging')) {
-  console.error('Usage: --env staging | --local   [--db <name>] [--apply]   (production is not supported)');
+const confirmProd = flag('--confirm-production');
+const usage =
+  'Usage: --env staging | --local [--db <name>] | --env production --confirm-production   [--apply]';
+if (local === (envName !== undefined) || (envName !== undefined && envName !== 'staging' && envName !== 'production')) {
+  console.error(usage);
   process.exit(2);
 }
-const dbName = opt('--db') ?? (local ? 'lardermind' : 'lardermind-staging');
-if (!local && dbName === 'lardermind') {
-  console.error('Refusing: "lardermind" is the production database name. Use --env staging.');
+const production = envName === 'production';
+if (production && !confirmProd) {
+  console.error('Refusing: production requires the explicit --confirm-production flag.\n' + usage);
+  process.exit(2);
+}
+if (!production && confirmProd) {
+  console.error('Refusing: --confirm-production is only valid with --env production.');
+  process.exit(2);
+}
+const dbArg = opt('--db');
+if (production && dbArg !== undefined && dbArg !== 'lardermind') {
+  console.error('Refusing: production always targets the "lardermind" database.');
+  process.exit(2);
+}
+const dbName = production ? 'lardermind' : (dbArg ?? (local ? 'lardermind' : 'lardermind-staging'));
+if (!local && !production && dbName === 'lardermind') {
+  console.error('Refusing: "lardermind" is the production database name. Use --env production --confirm-production.');
   process.exit(2);
 }
 
-const target = local ? ['--local'] : ['--remote', '--env', envName];
+// Top-level wrangler.toml env = production, so no `--env` is passed for it.
+const target = local ? ['--local'] : production ? ['--remote'] : ['--remote', '--env', envName];
 const wrangler = (extra) =>
   spawnSync('npx', ['wrangler', 'd1', 'execute', dbName, ...target, '--json', ...extra], {
     cwd: root,
