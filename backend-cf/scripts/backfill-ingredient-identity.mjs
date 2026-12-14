@@ -11,7 +11,8 @@
 // Apply migration 0018 first. The script reads the rows through `wrangler d1 execute --json`,
 // plans the changes with src/db/backfill-identity.ts (legacy name suffixes -> amount_note,
 // canonical_key, folders.system_key, duplicate shopping rows collapsed) and, with --apply,
-// executes the generated SQL. Re-running it plans zero statements.import { spawnSync } from 'node:child_process';
+// executes the generated SQL. Re-running it plans zero statements.
+import { spawnSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
