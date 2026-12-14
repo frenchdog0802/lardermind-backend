@@ -1,0 +1,280 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/api/meal-plan/availability?from=2026-12-14&to=2026-12-20&lang=zh"
+  },
+  "response": {
+    "success": true,
+    "message": "OK",
+    "data": {
+      "meals": [
+        {
+          "meal_plan_id": "id-1",
+          "serving_date": "2026-12-14",
+          "meal_name": "番茄炒蛋",
+          "meal_type": "dinner",
+          "recipe_id": "id-2",
+          "status": "short",
+          "shortages": [
+            {
+              "key": "egg",
+              "name": "雞蛋",
+              "needed": 3,
+              "available": 0,
+              "unit": "pcs",
+              "onShoppingList": false,
+              "stillNeeded": 3,
+              "displayName": "雞蛋",
+              "quantityLabel": "3個"
+            },
+            {
+              "key": "tomato",
+              "name": "番茄",
+              "needed": 6,
+              "available": 0,
+              "unit": "pcs",
+              "onShoppingList": false,
+              "stillNeeded": 6,
+              "shoppingListQuantity": 510,
+              "shoppingListUnit": "g",
+              "displayName": "番茄",
+              "quantityLabel": "6個"
+            }
+          ],
+          "toTaste": [
+            {
+              "key": "salt",
+              "name": "鹽",
+              "needed": 0,
+              "available": 0,
+              "unit": "",
+              "amount_note": "一小撮",
+              "vague": true,
+              "onShoppingList": false,
+              "displayName": "鹽",
+              "quantityLabel": "一小撮"
+            }
+          ]
+        },
+        {
+          "meal_plan_id": "id-3",
+          "serving_date": "2026-12-15",
+          "meal_name": "Garlic Chicken",
+          "meal_type": "lunch",
+          "recipe_id": "id-4",
+          "status": "short",
+          "shortages": [
+            {
+              "key": "chicken thigh",
+              "name": "Chicken thigh",
+              "needed": 300,
+              "available": 0,
+              "unit": "g",
+              "onShoppingList": false,
+              "stillNeeded": 300,
+              "displayName": "雞腿肉",
+              "quantityLabel": "300 g"
+            },
+            {
+              "key": "rice",
+              "name": "Rice",
+              "needed": 200,
+              "available": 0,
+              "unit": "g",
+              "onShoppingList": true,
+              "stillNeeded": 0,
+              "shoppingListQuantity": 200,
+              "shoppingListUnit": "g",
+              "displayName": "米",
+              "quantityLabel": "200 g"
+            }
+          ],
+          "toTaste": [
+            {
+              "key": "black pepper",
+              "name": "Black pepper",
+              "needed": 0,
+              "available": 0,
+              "unit": "",
+              "amount_note": "to taste",
+              "vague": true,
+              "onShoppingList": false,
+              "displayName": "黑胡椒",
+              "quantityLabel": "to taste"
+            }
+          ]
+        }
+      ],
+      "weekShortages": [
+        {
+          "key": "egg",
+          "name": "雞蛋",
+          "needed": 3,
+          "available": 0,
+          "unit": "pcs",
+          "onShoppingList": false,
+          "stillNeeded": 3
+        },
+        {
+          "key": "tomato",
+          "name": "番茄",
+          "needed": 6,
+          "available": 0,
+          "unit": "pcs",
+          "onShoppingList": false,
+          "stillNeeded": 1.75,
+          "shoppingListQuantity": 4.25,
+          "shoppingListUnit": "pcs"
+        },
+        {
+          "key": "chicken thigh",
+          "name": "Chicken thigh",
+          "needed": 300,
+          "available": 0,
+          "unit": "g",
+          "onShoppingList": false,
+          "stillNeeded": 300
+        },
+        {
+          "key": "rice",
+          "name": "Rice",
+          "needed": 200,
+          "available": 0,
+          "unit": "g",
+          "onShoppingList": true,
+          "stillNeeded": 0,
+          "shoppingListQuantity": 200,
+          "shoppingListUnit": "g"
+        }
+      ],
+      "coveredByPantry": [],
+      "tapWater": [],
+      "unresolvedMeals": [],
+      "weekToTaste": [
+        {
+          "key": "salt",
+          "name": "鹽",
+          "needed": 0,
+          "available": 0,
+          "unit": "",
+          "vague": true,
+          "amount_note": "一小撮",
+          "onShoppingList": false,
+          "displayName": "鹽",
+          "quantityLabel": "一小撮"
+        },
+        {
+          "key": "black pepper",
+          "name": "Black pepper",
+          "needed": 0,
+          "available": 0,
+          "unit": "",
+          "vague": true,
+          "amount_note": "to taste",
+          "onShoppingList": false,
+          "displayName": "黑胡椒",
+          "quantityLabel": "to taste"
+        }
+      ],
+      "toTasteCount": 2,
+      "banner": {
+        "need": [
+          {
+            "key": "egg",
+            "name": "雞蛋",
+            "quantity": 3,
+            "unit": "pcs",
+            "firstDate": "2026-12-14",
+            "mealIds": [
+              "id-1"
+            ],
+            "displayName": "雞蛋",
+            "quantityLabel": "3個"
+          },
+          {
+            "key": "tomato",
+            "name": "番茄",
+            "quantity": 210,
+            "unit": "g",
+            "listed": {
+              "name": "Tomato",
+              "unit": "g",
+              "quantity": 510
+            },
+            "firstDate": "2026-12-14",
+            "mealIds": [
+              "id-1"
+            ],
+            "displayName": "番茄",
+            "quantityLabel": "210 g",
+            "listedLabel": "510 g"
+          },
+          {
+            "key": "chicken thigh",
+            "name": "Chicken thigh",
+            "quantity": 300,
+            "unit": "g",
+            "firstDate": "2026-12-15",
+            "mealIds": [
+              "id-3"
+            ],
+            "displayName": "雞腿肉",
+            "quantityLabel": "300 g"
+          }
+        ],
+        "onList": [
+          {
+            "key": "rice",
+            "name": "Rice",
+            "quantity": 200,
+            "unit": "g",
+            "listed": {
+              "name": "米",
+              "unit": "g",
+              "quantity": 200
+            },
+            "firstDate": "2026-12-15",
+            "mealIds": [
+              "id-3"
+            ],
+            "displayName": "米",
+            "quantityLabel": "200 g",
+            "listedLabel": "200 g"
+          }
+        ],
+        "toTaste": [
+          {
+            "key": "salt",
+            "name": "鹽",
+            "quantity": null,
+            "unit": "",
+            "amount_note": "一小撮",
+            "firstDate": "2026-12-14",
+            "mealIds": [
+              "id-1"
+            ],
+            "displayName": "鹽",
+            "quantityLabel": "一小撮"
+          },
+          {
+            "key": "black pepper",
+            "name": "Black pepper",
+            "quantity": null,
+            "unit": "",
+            "amount_note": "to taste",
+            "firstDate": "2026-12-15",
+            "mealIds": [
+              "id-3"
+            ],
+            "displayName": "黑胡椒",
+            "quantityLabel": "to taste"
+          }
+        ],
+        "needCount": 3,
+        "onListCount": 1,
+        "toTasteCount": 2
+      },
+      "version": "v-fixture"
+    }
+  }
+}
