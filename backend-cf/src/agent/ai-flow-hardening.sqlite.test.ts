@@ -65,6 +65,8 @@ const DAYS = ['2026-11-23', '2026-11-24', '2026-11-25', '2026-11-26', '2026-11-2
 const MAINS = ['Braised Pork', 'Tomato Egg Stir-fry', 'Steamed Fish', 'Chicken Curry', 'Mapo Tofu'];
 const SIDES = ['Garlic Spinach', 'Stir-fried Cabbage', 'Blanched Bok Choy', 'Roasted Broccoli', 'Cucumber Salad'];
 
+const FOLDED = MAINS.map((m, i) => `${m} + ${SIDES[i]}`);
+
 function lastToolJson(messages: LlmMessage[], name: string): Record<string, unknown> {
   const tool = [...messages].reverse().find((m) => m.role === 'tool' && m.name === name);
   return JSON.parse(String(tool?.content ?? '{}'));
@@ -122,7 +124,7 @@ describe('regression: 5 dinners x (main + side) are all scheduled and reported t
       // After the planMeals approval: summarise from the ledger.
       (messages) => {
         ledgerSeen = lastToolJson(messages, 'planMeals');
-        return text('Scheduled all 10 dishes (main + side for each of the 5 dinners).');
+        return text('Scheduled the 5 dinners (side folded into each main).');
       },
     ]);
     const deps = { completeChat: llm.complete };
@@ -178,10 +180,11 @@ describe('regression: 5 dinners x (main + side) are all scheduled and reported t
     expect(pending?.toolCalls).toHaveLength(1);
     expect(pending?.toolCalls[0]?.id).toBe('p2');
     const approvedMeals = pending?.toolCalls[0]?.arguments.meals as unknown[];
-    expect(approvedMeals).toHaveLength(10);
+    // Dinner-only multi-day plan: one calendar entry per day (sides folded into the main dish).
+    expect(approvedMeals).toHaveLength(5);
     const summary = String(pending?.pendingTools[0]?.argsSummary);
-    expect(summary.startsWith('10 meals (2026-11-23…2026-11-27): ')).toBe(true);
-    for (let i = 0; i < 5; i++) expect(summary).toContain(`${DAYS[i]} ${MAINS[i]}, ${SIDES[i]}`);
+    expect(summary.startsWith('5 meals (2026-11-23…2026-11-27): ')).toBe(true);
+    for (let i = 0; i < 5; i++) expect(summary).toContain(`${DAYS[i]} ${FOLDED[i]}`);
     expect(await listMealPlans(db, U)).toHaveLength(0);
 
     const t4 = await resumeAgentTurn(
@@ -197,25 +200,31 @@ describe('regression: 5 dinners x (main + side) are all scheduled and reported t
     expect(t4.kind).toBe('complete');
     if (t4.kind !== 'complete') return;
     expect(t4.response.type).toBe('meal_plan_updated');
-    expect(t4.response.data.mealsScheduled).toBe(10);
+    expect(t4.response.data.mealsScheduled).toBe(5);
 
-    expect(ledgerSeen).toMatchObject({ requested: 10, createdCount: 10, errors: [] });
+    expect(ledgerSeen).toMatchObject({ requested: 5, createdCount: 5, errors: [] });
     const byDate = (ledgerSeen as unknown as { byDate: Record<string, { dinner: string[] }> }).byDate;
     for (let i = 0; i < 5; i++) {
-      expect(byDate[DAYS[i]!]).toEqual({ dinner: [MAINS[i], SIDES[i]] });
+      expect(byDate[DAYS[i]!]).toEqual({ dinner: [FOLDED[i]] });
     }
 
     const rows = await listMealPlans(db, U);
-    expect(rows).toHaveLength(10);
+    expect(rows).toHaveLength(5);
     expect(rows.every((r) => r.meal_name.trim().length > 0)).toBe(true);
     const recipes = await listRecipes(db, U);
     expect(recipes.map((r) => r.meal_name).sort()).toEqual(
-      [MAINS[0], MAINS[2], MAINS[4]].sort(),
+      // 3 created up front; folded dinners whose main dish already has a recipe link to it,
+      // the other 2 are auto-saved under the folded name.
+      [MAINS[0], MAINS[2], MAINS[4], FOLDED[1], FOLDED[3]].sort(),
     );
-    // The three created recipes are linked by name; the other dishes are scheduled by name.
+    // Every calendar entry is linked to a recipe.
     expect(rows.filter((r) => r.recipe_id).map((r) => r.meal_name).sort()).toEqual(
-      [MAINS[0], MAINS[2], MAINS[4]].sort(),
+      [...FOLDED].sort(),
     );
+    const idOf = (name: string) => recipes.find((r) => r.meal_name === name)?.id;
+    for (const i of [0, 2, 4]) {
+      expect(rows.find((r) => r.meal_name === FOLDED[i])?.recipe_id).toBe(idOf(MAINS[i]!));
+    }
     expect(await getPendingInterrupt(db, U, sessionId)).toBeNull();
   });
 
@@ -301,7 +310,7 @@ describe('reply language threading', () => {
     expect(busy.message).toMatch(/請先核准或拒絕/);
   });
 
-  it('an explicit language field (locale tag) wins over detection; absent field defaults to English', async () => {
+  it('latest message language wins over the UI tag; the UI tag is used for short/undetectable messages', async () => {
     const { env, sessionId } = await setup();
     const llm = scriptedLlm([() => text('Sure.'), () => text('好的。')]);
     await runAgentTurn(
@@ -309,7 +318,7 @@ describe('reply language threading', () => {
       { userId: U, sessionId, message: '幫我規劃晚餐', language: 'en-US', chargeQuota: false },
       { completeChat: llm.complete },
     );
-    expect(String(llm.seen[0]?.[0]?.content)).toMatch(/Reply language: English\. Keep tool argument names/);
+    expect(String(llm.seen[0]?.[0]?.content)).toMatch(/Reply language: Traditional Chinese\./);
 
     const other = await setup();
     const llm2 = scriptedLlm([() => text('Hi!')]);
@@ -324,10 +333,46 @@ describe('reply language threading', () => {
     const llm3 = scriptedLlm([() => text('好')]);
     await runAgentTurn(
       third.env,
-      { userId: U, sessionId: third.sessionId, message: 'plan dinner', language: 'zh-CN', chargeQuota: false },
+      { userId: U, sessionId: third.sessionId, message: 'ok', language: 'zh-CN', chargeQuota: false },
       { completeChat: llm3.complete },
     );
     expect(String(llm3.seen[0]?.[0]?.content)).toMatch(/Reply language: Traditional Chinese\./);
+  });
+
+  it('UI zh + English message -> en; short "ok" after Chinese -> zh; meta-reasoning is stripped from the reply', async () => {
+    const a = await setup();
+    const llmA = scriptedLlm([() => text('Sure.')]);
+    await runAgentTurn(
+      a.env,
+      { userId: U, sessionId: a.sessionId, message: 'Plan my dinners for the week', language: 'zh-TW', chargeQuota: false },
+      { completeChat: llmA.complete },
+    );
+    expect(String(llmA.seen[0]?.[0]?.content)).toMatch(/Reply language: English\./);
+
+    const b = await setup();
+    const llmB = scriptedLlm([() => text('好的。'), () => text('完成。')]);
+    await runAgentTurn(
+      b.env,
+      { userId: U, sessionId: b.sessionId, message: '幫我規劃本週晚餐', language: 'en', chargeQuota: false },
+      { completeChat: llmB.complete },
+    );
+    await runAgentTurn(
+      b.env,
+      { userId: U, sessionId: b.sessionId, message: 'ok', language: 'en', chargeQuota: false },
+      { completeChat: llmB.complete },
+    );
+    expect(String(llmB.seen[1]?.[0]?.content)).toMatch(/Reply language: Traditional Chinese\./);
+
+    const c = await setup();
+    const llmC = scriptedLlm([
+      () => text('The user writes in Chinese, but the reply language is set to English, so I\'ll answer in English.\n\nHere is your plan.'),
+    ]);
+    const turn = await runAgentTurn(
+      c.env,
+      { userId: U, sessionId: c.sessionId, message: '幫我規劃晚餐', language: 'en', chargeQuota: false },
+      { completeChat: llmC.complete },
+    );
+    expect(turn.kind === 'complete' && turn.response.message).toBe('Here is your plan.');
   });
 
   it('request schemas accept the optional language field and stay backward compatible', () => {

@@ -34,6 +34,7 @@ export function recipeCreatedCardData(recipe: {
             ? { quantity: ing.quantity as string | number }
             : {}),
           ...(typeof ing.unit === 'string' && ing.unit ? { unit: ing.unit } : {}),
+          ...(typeof ing.amount_note === 'string' && ing.amount_note ? { amount_note: ing.amount_note } : {}),
         };
       })
       .filter((i) => i.name),
@@ -68,7 +69,9 @@ export function mealSuggestionsCardData(
   suggestions: Array<{
     id: string;
     meal_name: string;
-    matchScore: number;
+    matchScore: number | null;
+    ingredients?: unknown[];
+    instructions?: string[];
     missingIngredients?: string[];
     missingMains?: string[];
     conditionalSeasonings?: string[];
@@ -82,6 +85,9 @@ export function mealSuggestionsCardData(
       recipeId: s.id,
       recipeName: s.meal_name,
       matchScore: s.matchScore,
+      // Saved recipe data from the DB (never model-written).
+      ...(s.ingredients ? { ingredients: s.ingredients } : {}),
+      ...(s.instructions ? { steps: s.instructions } : {}),
       ...(s.missingIngredients
         ? { missingIngredients: s.missingIngredients }
         : {}),

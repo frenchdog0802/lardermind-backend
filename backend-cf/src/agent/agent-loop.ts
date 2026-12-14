@@ -26,6 +26,7 @@ import {
   type HitlToolResult,
   type PendingInterrupt,
 } from '../db/chat';
+import { FieldNameStreamFilter, scrubFieldNames } from './field-names';
 import { findUserById } from '../db/users';
 import { resolveEntitlement } from '../db/subscriptions';
 import {
@@ -48,7 +49,27 @@ import { COOKING_TOOLS, cookingToolsForGuest } from './tools/definitions';
 import { GUEST_TOOL_ALLOWLIST, isGuestAllowedTool } from './tools/guest-allowlist';
 import { aggregateCard, type ToolCardEvent } from './tools/cards';
 import { executeTool, type ToolExecResult } from './tools/execute';
-import { isMutatingTool, toPendingTools } from './tools/hitl';
+import { isMutatingTool, toPendingToolsWithContext } from './tools/hitl';
+import {
+  RETRY_ANSWER_LINE,
+  historyHasEvidence,
+  looksLikeDataChallenge,
+  looksLikeSelfRetraction,
+  stripRetractionSentences,
+  LeakedNoteStreamFilter,
+  cleanModelText,
+  cleanModelSegments,
+  LeadingMetaStreamFilter,
+  NarrationStreamFilter,
+  summarizeToolRuns,
+  withToolsRun,
+} from './tool-runs';
+import {
+  challengeInstruction,
+  hasFreshData,
+  runForcedRead,
+  type ForcedRead,
+} from './challenge';
 import { invalidArgsToolContent, validateToolArgs } from './tools/validate-args';
 import { recheckMutatingTargets } from './tools/recheck-targets';
 import { normalizeToolCallArgs } from './tools/normalize-args';
@@ -66,6 +87,7 @@ import { looksLikeMealPlanRequest } from './tools/plan-intent';
 import { isGuestUserRow } from '../db/guests';
 import {
   detectConversationLanguage,
+  detectMessageLanguage,
   normalizeChatLanguage,
   resolveChatLanguage,
   t,
@@ -125,6 +147,7 @@ export type ExecuteToolFn = (
   userId: string,
   name: string,
   args: Record<string, unknown>,
+  ctx?: { language?: ChatLanguage },
 ) => Promise<ToolExecResult>;
 
 type AgentDeps = {
@@ -179,6 +202,10 @@ function pendingToMessages(
     }
     return msg;
   });
+}
+
+function bindLanguage(execute: ExecuteToolFn, language: ChatLanguage): ExecuteToolFn {
+  return (db, userId, name, args, ctx) => execute(db, userId, name, args, { language, ...ctx });
 }
 
 async function appendToolResults(
@@ -287,12 +314,59 @@ async function answerInvalidMutatingBatch(
   }
 }
 
+/**
+ * Output guard: a reply that retracts earlier answers / talks about tools although the history
+ * proves the lookups happened is re-asked once; leaked bookkeeping notes are stripped.
+ */
+export async function guardReplyText(
+  env: Env,
+  messages: LlmMessage[],
+  text: string,
+  complete: CompleteChatFn,
+  profile: LlmProfile = 'chat',
+  challenge: { challenged?: boolean; forced?: ForcedRead | null; language?: ChatLanguage } = {},
+): Promise<{ text: string; replaced: boolean }> {
+  const forced = challenge.forced ?? null;
+  const fallback = 'Sorry, I could not generate a reply. Please try again.';
+  const cleaned = cleanModelText(text, challenge.language) || (forced ? forced.template : fallback);
+  if (!looksLikeSelfRetraction(cleaned) || !(challenge.challenged || historyHasEvidence(messages))) {
+    return { text: cleaned, replaced: false };
+  }
+  let retried = '';
+  try {
+    const retry = await complete({
+      env,
+      profile,
+      messages: [
+        ...messages,
+        {
+          role: 'system',
+          content: forced ? `${RETRY_ANSWER_LINE} ${challengeInstruction(forced)}` : RETRY_ANSWER_LINE,
+        },
+      ],
+    });
+    retried = cleanModelText(retry.content ?? '', challenge.language);
+    if (retried && !looksLikeSelfRetraction(retried)) return { text: retried, replaced: true };
+  } catch {
+    // fall through to the deterministic cleanup
+  }
+  // Deterministic cleanup: drop the retracting sentences, keep what is left of the fresh data.
+  for (const candidate of [retried, cleaned]) {
+    const remainder = stripRetractionSentences(candidate);
+    if (remainder.length >= 20 && (!forced || hasFreshData(remainder, forced))) {
+      return { text: remainder, replaced: true };
+    }
+  }
+  return { text: forced ? forced.template : stripRetractionSentences(cleaned) || fallback, replaced: true };
+}
+
 async function finalizeText(
   env: Env,
   messages: LlmMessage[],
   cardEvents: ToolCardEvent[],
   complete: CompleteChatFn,
   profile: LlmProfile = 'chat',
+  language: ChatLanguage = 'en',
 ): Promise<ChatResponsePayload> {
   // If last turn already produced assistant text with no tools, use it.
   // Otherwise ask once more without forcing tools for a wrap-up.
@@ -322,6 +396,7 @@ async function finalizeText(
       wrap.content.trim() ||
       'Done. Let me know if you need anything else.';
   }
+  text = (await guardReplyText(env, messages, text, complete, profile, { language })).text;
 
   const card = aggregateCard(cardEvents);
   return {
@@ -358,7 +433,22 @@ async function runToolLoop(
   originalUserMessage: string,
   options: Parameters<typeof runToolLoopInner>[8] = {},
 ): Promise<AgentTurnResult> {
+  const guardState = { replaced: false };
+  options = { ...options, guardState };
   const hooks = options.stream;
+  if (hooks?.onTextDelta && looksLikeDataChallenge(originalUserMessage)) {
+    // "Did you really check?": never preview live text (it could be a retraction). Buffer the
+    // turn and send only the guarded final text, chunked.
+    const { onTextDelta, ...rest } = hooks;
+    const turn = await runToolLoopInner(
+      env, db, userId, sessionId, messages, complete, execute, originalUserMessage,
+      { ...options, stream: rest },
+    );
+    const finalText =
+      turn.kind === 'complete' ? turn.response.message : turn.kind === 'interrupt' ? turn.message : '';
+    for (let i = 0; i < finalText.length; i += 24) onTextDelta(finalText.slice(i, i + 24));
+    return turn;
+  }
   if (!hooks?.onTextDelta) {
     return runToolLoopInner(
       env, db, userId, sessionId, messages, complete, execute, originalUserMessage, options,
@@ -382,12 +472,21 @@ async function runToolLoop(
       ...turn,
       response: {
         ...turn.response,
-        message: mergeStreamedText(streamed, turn.response.message),
+        message: guardState.replaced
+          ? turn.response.message
+          : scrubFieldNames(
+              cleanModelSegments(
+                mergeStreamedText(streamed, turn.response.message),
+                options.language ?? 'en',
+              ) || mergeStreamedText(streamed, turn.response.message),
+              options.language ?? 'en',
+            ),
       },
     };
   }
   if (turn.kind === 'interrupt') {
-    return { ...turn, message: mergeStreamedText(streamed, turn.message) };
+    const merged = cleanModelSegments(mergeStreamedText(streamed, turn.message), options.language ?? 'en');
+    return { ...turn, message: merged || t('approvalNeeded', options.uiLanguage ?? options.language ?? 'en') };
   }
   return turn;
 }
@@ -405,11 +504,15 @@ async function runToolLoopInner(
     isGuest?: boolean;
     previousAssistantText?: string | null;
     language?: ChatLanguage;
+    /** Client UI language: server-generated UI strings (status, approval sentence/summaries). */
+    uiLanguage?: ChatLanguage;
     profile?: LlmProfile;
     stream?: AgentStreamHooks;
+    guardState?: { replaced: boolean };
   } = {},
 ): Promise<AgentTurnResult> {
   const language = options.language ?? 'en';
+  const uiLanguage = options.uiLanguage ?? language;
   const hooks = options.stream;
   const profile = options.profile ?? 'chat';
   const cardEvents: ToolCardEvent[] = [];
@@ -417,12 +520,15 @@ async function runToolLoopInner(
   let mutationNudgeUsed = false;
   let streamedAny = false;
   let toolChoice: 'auto' | 'required' = 'auto';
+  // Guests have no mutating tools, so a "save it" request must never force a tool call.
   const mutatingIntent =
-    looksLikeMutatingUserRequest(originalUserMessage) ||
-    looksLikeConfirmingWriteOffer(
-      originalUserMessage,
-      options.previousAssistantText,
-    );
+    !options.isGuest &&
+    !looksLikeDataChallenge(originalUserMessage ?? '') &&
+    (looksLikeMutatingUserRequest(originalUserMessage) ||
+      looksLikeConfirmingWriteOffer(
+        originalUserMessage,
+        options.previousAssistantText,
+      ));
   const tools = options.isGuest
     ? cookingToolsForGuest(GUEST_TOOL_ALLOWLIST)
     : COOKING_TOOLS;
@@ -436,13 +542,30 @@ async function runToolLoopInner(
         }),
       };
     }
-    return execute(database, uid, name, args);
+    return execute(database, uid, name, args, { language });
   };
+
+  // Challenge turn: re-read the data ourselves before the model answers (see challenge.ts).
+  const challenged = !!originalUserMessage && looksLikeDataChallenge(originalUserMessage);
+  let forced: ForcedRead | null = null;
+  if (challenged && !options.isGuest) {
+    forced = await runForcedRead(messages, originalUserMessage, language, (name, args) =>
+      runExecute(db, userId, name, args), (tool) => {
+        hooks?.onStatus?.({ tool, message: toolStatusMessage(tool, uiLanguage) });
+      });
+    if (forced) messages.push({ role: 'system', content: challengeInstruction(forced) });
+  }
 
   for (let round = 0; round < maxRounds; round++) {
     // Streamed text is never discarded. When this round streams after earlier text
     // (pre-tool text, a nudge draft, a failed partial stream) it starts with a separator token.
-    let needSeparator = streamedAny;
+    // Text is buffered per round: only the FINAL round (no tool calls) is shown to the user.
+    let roundText = '';
+    const noteFilter = new LeakedNoteStreamFilter();
+    const metaFilter = new LeadingMetaStreamFilter();
+    // Lookup announcements anywhere in the text (e.g. right before a tool call).
+    const narrationFilter = new NarrationStreamFilter();
+    const fieldFilter = new FieldNameStreamFilter(language);
     // Status messages already sent early (tool_use block start), so they are not repeated.
     const earlyStatus = new Set<string>();
     const result = await complete({
@@ -454,7 +577,7 @@ async function runToolLoopInner(
       ...(hooks?.onStatus
         ? {
             onToolStart: (name: string) => {
-              const message = toolStatusMessage(name, language);
+              const message = toolStatusMessage(name, uiLanguage);
               if (earlyStatus.has(message)) return;
               earlyStatus.add(message);
               hooks.onStatus?.({ tool: name, message });
@@ -463,24 +586,39 @@ async function runToolLoopInner(
         : {}),
       ...(hooks?.onTextDelta
         ? {
-            onTextDelta: (text: string) => {
-              if (!text) return;
-              if (needSeparator) {
-                needSeparator = false;
-                hooks.onTextDelta?.('\n\n');
-              }
-              streamedAny = true;
-              hooks.onTextDelta?.(text);
+            onTextDelta: (raw: string) => {
+              // Hold back anything that may be the start of an internal bookkeeping note.
+              const text = fieldFilter.push(narrationFilter.push(metaFilter.push(noteFilter.push(raw))));
+              if (text) roundText += text;
             },
-            // Mid-stream provider failure: keep the partial text, the fallback text
-            // follows after a separator.
+            // Mid-stream provider failure: the partial text of this round is dropped.
             onTextReset: () => {
-              needSeparator = streamedAny;
+              roundText = '';
+              noteFilter.reset();
+              metaFilter.reset();
+              narrationFilter.reset();
+              fieldFilter.reset();
             },
           }
         : {}),
     });
     toolChoice = 'auto';
+    {
+      // End of the round: collect any held-back opening that turned out not to be meta.
+      const rest = hooks?.onTextDelta
+        ? fieldFilter.push(narrationFilter.push(metaFilter.flush()) + narrationFilter.flush()) + fieldFilter.flush()
+        : '';
+      if (rest) roundText += rest;
+    }
+
+    // Narration before/between tool calls ("I'll look that up", retries) is never shown.
+    const emitFinalRound = () => {
+      const clean = cleanModelSegments(roundText, language);
+      if (clean && hooks?.onTextDelta) {
+        streamedAny = true;
+        hooks.onTextDelta(clean);
+      }
+    };
 
     if (result.toolCalls.length === 0) {
       if (mutatingIntent && cardEvents.length === 0) {
@@ -492,7 +630,8 @@ async function runToolLoopInner(
         }
         // Prefer drafted text for false-positive mutation intent (planning replies).
         // Hard-fallback when empty or when the model falsely claims a write succeeded.
-        const drafted = result.content.trim();
+        emitFinalRound();
+        const drafted = cleanModelText(result.content, language);
         const message =
           !drafted || looksLikeFalseMutationSuccess(drafted)
             ? MUTATION_NO_TOOL_FALLBACK
@@ -507,9 +646,17 @@ async function runToolLoopInner(
         };
       }
 
-      const text =
-        result.content.trim() ||
-        'Sorry, I could not generate a reply. Please try again.';
+      const guarded = await guardReplyText(
+        env,
+        messages,
+        result.content.trim() || 'Sorry, I could not generate a reply. Please try again.',
+        complete,
+        profile,
+        { challenged, forced, language },
+      );
+      if (guarded.replaced && options.guardState) options.guardState.replaced = true;
+      if (!guarded.replaced) emitFinalRound();
+      const text = guarded.text;
       const card = aggregateCard(cardEvents);
       return {
         kind: 'complete',
@@ -525,7 +672,7 @@ async function runToolLoopInner(
     if (hooks?.onStatus) {
       const seen = new Set<string>();
       for (const tc of result.toolCalls) {
-        const message = toolStatusMessage(tc.name, language);
+        const message = toolStatusMessage(tc.name, uiLanguage);
         if (seen.has(message) || earlyStatus.has(message)) continue;
         seen.add(message);
         hooks.onStatus({ tool: tc.name, message });
@@ -534,7 +681,9 @@ async function runToolLoopInner(
 
     messages.push(result.rawAssistantMessage);
 
-    const hasMutating = result.toolCalls.some((tc) => isMutatingTool(tc.name));
+    // Guests never produce approval cards: a mutating call is answered with signup_required.
+    const hasMutating =
+      !options.isGuest && result.toolCalls.some((tc) => isMutatingTool(tc.name));
     if (hasMutating) {
       const createdAt = nowUnixSeconds();
       // Units are constrained to the app list before the card is built / stored.
@@ -556,7 +705,7 @@ async function runToolLoopInner(
         createdAt,
         interruptId: crypto.randomUUID(),
         expiresAt: createdAt + HITL_PENDING_TTL_SECONDS,
-        pendingTools: toPendingTools(toolCalls, language),
+        pendingTools: await toPendingToolsWithContext(db, userId, toolCalls, uiLanguage),
         toolCalls: toolCalls.map((tc) => ({
           id: tc.id,
           name: tc.name,
@@ -569,7 +718,7 @@ async function runToolLoopInner(
       await setPendingInterrupt(db, userId, sessionId, pending);
       return {
         kind: 'interrupt',
-        message: t('approvalNeeded', language),
+        message: t('approvalNeeded', uiLanguage),
         data: {
           sessionId,
           interruptId: interruptIdOf(pending),
@@ -601,7 +750,7 @@ async function runToolLoopInner(
 }
 
 const CONTINUE_AFTER_APPROVAL_NUDGE =
-  'The approved changes above were applied. If the user\'s request still has steps left that need tools (for example scheduling the recipes you just created with planMeals, or adding missing items to the shopping list), call those tools now. Otherwise briefly confirm the outcome for the user without calling tools.';
+  'The approved changes above were applied. If the user\'s request still has steps left that need tools (for example scheduling the recipes you just created with planMeals, or adding missing items to the shopping list), call those tools now. Otherwise briefly confirm the outcome for the user without calling tools. Write the reply only from the real tool results above: state counts exactly, and say plainly anything that failed or was not saved.';
 const CONTINUE_MAX_ROUNDS = 4;
 
 type ContinueResult =
@@ -630,6 +779,7 @@ async function continueAfterApproval(
   execute: ExecuteToolFn,
   language: ChatLanguage = 'en',
   profile: LlmProfile = 'chat',
+  uiLanguage: ChatLanguage = language,
 ): Promise<ContinueResult> {
   const user = await findUserById(db, userId);
   const isGuest = isGuestUserRow(user ?? null);
@@ -646,7 +796,7 @@ async function continueAfterApproval(
         }),
       };
     }
-    return execute(database, uid, name, args);
+    return execute(database, uid, name, args, { language });
   };
 
   messages.push({ role: 'user', content: CONTINUE_AFTER_APPROVAL_NUDGE });
@@ -660,9 +810,16 @@ async function continueAfterApproval(
     });
 
     if (result.toolCalls.length === 0) {
-      const text =
-        result.content.trim() ||
-        'Done. Let me know if you need anything else.';
+      const text = (
+        await guardReplyText(
+          env,
+          messages,
+          result.content.trim() || 'Done. Let me know if you need anything else.',
+          complete,
+          profile,
+          { language },
+        )
+      ).text;
       const card = aggregateCard(cardEvents);
       return {
         kind: 'complete',
@@ -671,7 +828,7 @@ async function continueAfterApproval(
     }
 
     messages.push(result.rawAssistantMessage);
-    if (result.toolCalls.some((tc) => isMutatingTool(tc.name))) {
+    if (!isGuest && result.toolCalls.some((tc) => isMutatingTool(tc.name))) {
       const createdAt = nowUnixSeconds();
       const toolCalls = await normalizeToolCallArgs(db, userId, result.toolCalls);
       const argErrors = mutatingArgErrors(toolCalls);
@@ -691,7 +848,7 @@ async function continueAfterApproval(
         createdAt,
         interruptId: crypto.randomUUID(),
         expiresAt: createdAt + HITL_PENDING_TTL_SECONDS,
-        pendingTools: toPendingTools(toolCalls, language),
+        pendingTools: await toPendingToolsWithContext(db, userId, toolCalls, uiLanguage),
         toolCalls: toolCalls.map((tc) => ({
           id: tc.id,
           name: tc.name,
@@ -701,10 +858,10 @@ async function continueAfterApproval(
         language,
         profile,
       };
-      const drafted = result.content.trim();
+      // Only the fixed localized approval sentence: model text beside a tool call is narration.
       return {
         kind: 'interrupt',
-        message: drafted || t('approvalNeeded', language),
+        message: t('approvalNeeded', uiLanguage),
         pending,
         priorCard: aggregateCard(cardEvents),
       };
@@ -732,10 +889,17 @@ function pendingLanguage(
   explicit?: string,
 ): ChatLanguage {
   return (
-    normalizeChatLanguage(explicit) ??
     pending.language ??
+    (detectMessageLanguage(userTextsOf(pending.messages).at(-1) ?? '') ||
+      undefined) ??
+    normalizeChatLanguage(explicit) ??
     detectConversationLanguage(userTextsOf(pending.messages))
   );
+}
+
+/** Server-generated UI strings follow the client UI language (`language`), else the reply language. */
+function uiLanguageOf(explicit: string | undefined, fallback: ChatLanguage): ChatLanguage {
+  return normalizeChatLanguage(explicit) ?? fallback;
 }
 
 function pendingBusyResult(
@@ -745,7 +909,7 @@ function pendingBusyResult(
 ): AgentTurnResult {
   return {
     kind: 'interrupt',
-    message: t('pendingReminder', pendingLanguage(pending, explicitLanguage)),
+    message: t('pendingReminder', uiLanguageOf(explicitLanguage, pendingLanguage(pending, explicitLanguage))),
     data: {
       sessionId,
       interruptId: interruptIdOf(pending),
@@ -877,7 +1041,7 @@ export async function runAgentTurn(
     const messages: LlmMessage[] = [
       {
         role: 'system',
-        content: buildCookingAssistantSystemPrompt({ todayLocalDate, language }),
+        content: buildCookingAssistantSystemPrompt({ todayLocalDate, language, isGuest }),
       },
       ...history.map((m) => ({
         role: m.role as 'user' | 'assistant',
@@ -907,6 +1071,7 @@ export async function runAgentTurn(
       {
         isGuest,
         language,
+        uiLanguage: uiLanguageOf(input.language, language),
         previousAssistantText,
         profile,
         stream: input.stream,
@@ -920,10 +1085,7 @@ export async function runAgentTurn(
         role: 'assistant',
         content: turn.response.message,
         responseType: turn.response.type,
-        cardData:
-          Object.keys(turn.response.data).length > 0
-            ? turn.response.data
-            : undefined,
+        cardData: withToolsRun(turn.response.data, summarizeToolRuns(messages)),
       });
       await releaseSessionLock(db, input.userId, input.sessionId);
     } else if (turn.kind === 'interrupt') {
@@ -933,12 +1095,15 @@ export async function runAgentTurn(
         role: 'assistant',
         content: turn.message,
         responseType: 'interrupt',
-        cardData: {
-          sessionId: turn.data.sessionId,
-          interruptId: turn.data.interruptId,
-          expiresAt: turn.data.expiresAt,
-          pendingTools: turn.data.pendingTools,
-        },
+        cardData: withToolsRun(
+          {
+            sessionId: turn.data.sessionId,
+            interruptId: turn.data.interruptId,
+            expiresAt: turn.data.expiresAt,
+            pendingTools: turn.data.pendingTools,
+          },
+          summarizeToolRuns(messages),
+        ),
       });
       // interrupt: keep lock + pending
     }
@@ -957,27 +1122,24 @@ export async function runAgentTurn(
   }
 }
 
-const EXPIRED_MESSAGE =
-  'That approval expired, so I did not make the changes.';
-const INTERRUPTED_MESSAGE =
-  'That approval was interrupted before it finished. I did not run it again. Check your kitchen and ask again if something is missing.';
 
 function fallbackFromResults(
   decision: HitlCheckpoint['decision'],
   interruptId: string,
   toolResults: HitlToolResult[],
+  language: ChatLanguage = 'en',
 ): ChatResponsePayload {
   if (decision === 'expire') {
     return {
       type: 'text',
-      message: EXPIRED_MESSAGE,
+      message: t('approvalExpired', language),
       data: { expired: true, interruptId },
     };
   }
   if (decision === 'reject') {
     return {
       type: 'text',
-      message: 'I did not make those changes.',
+      message: t('changesRejected', language),
       data: { interruptId },
     };
   }
@@ -1040,6 +1202,7 @@ async function persistResumeOutcome(
   if (checkpoint.response) {
     await insertHitlOutcomeMessage(db, {
       interruptId: checkpoint.interruptId,
+      decision: checkpoint.decision,
       userId: input.userId,
       sessionId: input.sessionId,
       content: checkpoint.response.message,
@@ -1066,7 +1229,7 @@ async function dismissExpiredPending(
   const claimed = await claimPendingInterrupt(env.DB, userId, sessionId, token);
   if (!claimed) return false;
   const interruptId = interruptIdOf(pending);
-  const response = fallbackFromResults('expire', interruptId, []);
+  const response = fallbackFromResults('expire', interruptId, [], pendingLanguage(pending));
   await persistResumeOutcome(env.DB, { userId, sessionId }, token, {
     interruptId,
     phase: 'complete',
@@ -1150,6 +1313,7 @@ export async function resumeAgentTurn(
         checkpoint.decision,
         checkpoint.interruptId,
         checkpoint.toolResults ?? [],
+        normalizeChatLanguage(input.language) ?? 'en',
       );
       const done: HitlCheckpoint = {
         ...checkpoint,
@@ -1159,18 +1323,29 @@ export async function resumeAgentTurn(
       };
       await insertHitlOutcomeMessage(db, {
         interruptId: checkpoint.interruptId,
+        decision: checkpoint.decision,
         userId: input.userId,
         sessionId: input.sessionId,
         content: response.message,
         responseType: response.type,
-        cardData: response.data,
+        cardData: withToolsRun(
+          response.data,
+          summarizeToolRuns(
+            (checkpoint.toolResults ?? []).map((r) => ({
+              role: 'tool' as const,
+              tool_call_id: r.id,
+              name: r.name,
+              content: r.content,
+            })),
+          ),
+        ),
       });
       await finishHitlCheckpoint(db, input.userId, input.sessionId, token, done);
       return { kind: 'complete', response };
     }
     return {
       kind: 'error',
-      message: 'No pending action to resume',
+      message: t('approvalHandled', resolveChatLanguage(input.language, [])),
       status: 404,
       code: ErrorCodes.NO_PENDING_ACTION,
     };
@@ -1209,7 +1384,7 @@ export async function resumeAgentTurn(
         const interruptId = interruptIdOf(pending);
         const response = {
           type: 'text',
-          message: INTERRUPTED_MESSAGE,
+          message: t('approvalInterrupted', normalizeChatLanguage(input.language) ?? 'en'),
           data: { interruptId },
         };
         await persistResumeOutcome(db, input, token, {
@@ -1296,7 +1471,7 @@ export async function resumeAgentTurn(
   }
 
   if (decision === 'expire') {
-    const response = fallbackFromResults('expire', interruptId, []);
+    const response = fallbackFromResults('expire', interruptId, [], uiLanguageOf(input.language, pendingLanguage(pending, input.language)));
     await persistResumeOutcome(db, input, claimToken, {
       interruptId,
       phase: 'complete',
@@ -1319,7 +1494,7 @@ export async function resumeAgentTurn(
         messages,
         toolCalls,
         cardEvents,
-        { execute },
+        { execute: bindLanguage(execute, pendingLanguage(pending, input.language)) },
       );
     } else {
       toolResults = await appendToolResults(
@@ -1328,7 +1503,7 @@ export async function resumeAgentTurn(
         messages,
         toolCalls,
         cardEvents,
-        { skipMutating: true, execute },
+        { skipMutating: true, execute: bindLanguage(execute, pendingLanguage(pending, input.language)) },
       );
       messages.push({
         role: 'user',
@@ -1367,6 +1542,7 @@ export async function resumeAgentTurn(
           execute,
           pendingLanguage(pending, input.language),
           pending.profile ?? 'chat',
+          uiLanguageOf(input.language, pendingLanguage(pending, input.language)),
         );
         if (continued.kind === 'interrupt') {
           // The model needs another approved step (e.g. planMeals after createRecipe).
@@ -1401,6 +1577,7 @@ export async function resumeAgentTurn(
           cardEvents,
           complete,
           pending.profile ?? 'chat',
+          pendingLanguage(pending, input.language),
         );
       }
       if (decision === 'reject' && response.type !== 'text') {
@@ -1412,17 +1589,17 @@ export async function resumeAgentTurn(
         response.data = card.data;
       }
     } catch {
-      response = fallbackFromResults(decision, interruptId, toolResults);
+      response = fallbackFromResults(decision, interruptId, toolResults, uiLanguageOf(input.language, pendingLanguage(pending, input.language)));
     }
 
     await insertHitlOutcomeMessage(db, {
       interruptId,
+      decision,
       userId: input.userId,
       sessionId: input.sessionId,
       content: response.message,
       responseType: response.type,
-      cardData:
-        Object.keys(response.data).length > 0 ? response.data : undefined,
+      cardData: withToolsRun(response.data, summarizeToolRuns(messages)),
     });
     await finishHitlCheckpoint(db, input.userId, input.sessionId, claimToken, {
       ...partial,

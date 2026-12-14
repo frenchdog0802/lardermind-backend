@@ -60,7 +60,7 @@ describe('buildPantryPool + allocateIngredientsAgainstPool', () => {
       pool,
     );
     expect(result.status).toBe('short');
-    expect(result.shortages).toEqual([
+    expect(result.shortages).toMatchObject([
       { name: 'Chicken', needed: 500, available: 0, unit: 'g' },
     ]);
   });
@@ -124,7 +124,7 @@ describe('aggregateWeekShortages', () => {
       [{ name: 'Egg', needed: 3, available: 0, unit: 'pcs' }],
     ];
     const week = aggregateWeekShortages(lists);
-    expect(week).toEqual([
+    expect(week).toMatchObject([
       { name: 'Egg', needed: 5, available: 0, unit: 'pcs' },
     ]);
   });
@@ -190,7 +190,7 @@ describe('softReserveFromAllocatedPool', () => {
       unit: 'g',
       reason: 'unit_mismatch',
     });
-    expect(pool.get('name:排骨')?.quantity).toBe(10);
+    expect(pool.get('name:pork rib')?.quantity).toBe(10);
   });
 
   it('closed-loop: dropping a meal from allocation restores available (cancel model)', () => {

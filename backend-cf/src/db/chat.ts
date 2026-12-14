@@ -1,8 +1,68 @@
-import type { ChatLanguage } from '../agent/language';
+import { t, CHAT_LANGUAGES, type ChatLanguage } from '../agent/language';
 import { nowUnixSeconds } from '../lib/time';
+import { TOOLS_RUN_KEY, dataSourcesNote, parseToolsRun, wrapInternalNotes } from '../agent/tool-runs';
 
 /** Stored default session title; also the auto-title sentinel. */
 export const DEFAULT_CHAT_TITLE = 'New chat';
+
+/**
+ * Title for display in the reply language. The stored sentinel ('New chat') stays stable in the
+ * DB (auto-title keys off it); only the API output is localized.
+ */
+export function localizeSessionTitle<T extends { title: string }>(session: T, language?: ChatLanguage): T {
+  if (!language || session.title !== DEFAULT_CHAT_TITLE) return session;
+  return { ...session, title: t('newChat', language) };
+}
+
+const SESSION_TITLE_MAX = 40;
+
+/** Titles that are placeholders (default / approval outcomes), in every reply language. */
+const PLACEHOLDER_TITLES: ReadonlySet<string> = new Set(
+  [DEFAULT_CHAT_TITLE, ...CHAT_LANGUAGES.flatMap((l) => [t('newChat', l), t('approvedUpdates', l), t('rejectedUpdates', l)])].map((x) =>
+    x.trim().toLowerCase(),
+  ),
+);
+
+export function isPlaceholderTitle(title: string | null | undefined): boolean {
+  return PLACEHOLDER_TITLES.has((title ?? '').trim().toLowerCase());
+}
+
+/** Session title from the first user message: one line, ~40 chars. */
+export function titleFromUserMessage(message: string): string | null {
+  const one = message.replace(/\s+/g, ' ').trim();
+  if (!one) return null;
+  return one.length <= SESSION_TITLE_MAX ? one : `${one.slice(0, SESSION_TITLE_MAX - 1).trim()}…`;
+}
+
+/**
+ * Sessions whose title is still a placeholder ('New chat', 'Approved kitchen updates', ... in any
+ * locale) get a title from their first user message when one exists. Persisted without touching
+ * updated_at (ordering of Recents does not change). Never replaces a real title.
+ */
+export async function repairPlaceholderTitles<T extends { id: string; title: string }>(
+  db: D1Database,
+  userId: string,
+  sessions: T[],
+): Promise<T[]> {
+  for (const s of sessions) {
+    if (!isPlaceholderTitle(s.title)) continue;
+    const first = await db
+      .prepare(
+        `SELECT content FROM ai_messages WHERE user_id = ? AND session_id = ? AND role = 'user'
+         ORDER BY created_at ASC, rowid ASC LIMIT 1`,
+      )
+      .bind(userId, s.id)
+      .first<{ content: string }>();
+    const title = first ? titleFromUserMessage(first.content) : null;
+    if (!title || isPlaceholderTitle(title)) continue;
+    await db
+      .prepare(`UPDATE chat_sessions SET title = ? WHERE id = ? AND user_id = ?`)
+      .bind(title, s.id, userId)
+      .run();
+    s.title = title;
+  }
+  return sessions;
+}
 
 export type ChatSessionRow = {
   id: string;
@@ -266,6 +326,13 @@ export async function deleteSession(
   return (result.meta.changes ?? 0) > 0;
 }
 
+/** card_data for API clients: the reserved bookkeeping key is removed; empty means omitted. */
+function publicCardData(raw: string | null): { cardData?: Record<string, unknown> } {
+  if (!raw) return {};
+  const { [TOOLS_RUN_KEY]: _omit, ...rest } = JSON.parse(raw) as Record<string, unknown>;
+  return Object.keys(rest).length > 0 ? { cardData: rest } : {};
+}
+
 function toHistoryDto(row: AiMessageRow): HistoryMessageDto {
   return {
     id: row.id,
@@ -273,9 +340,7 @@ function toHistoryDto(row: AiMessageRow): HistoryMessageDto {
     content: row.content,
     createdAt: row.created_at,
     ...(row.response_type ? { responseType: row.response_type } : {}),
-    ...(row.card_data
-      ? { cardData: JSON.parse(row.card_data) as Record<string, unknown> }
-      : {}),
+    ...publicCardData(row.card_data),
   };
 }
 
@@ -380,6 +445,133 @@ export async function clearHistory(
   return true;
 }
 
+const EVIDENCE_MAX_CHARS = 600;
+const EVIDENCE_PREFIX = '[Tool results from this turn (ground truth): ';
+
+function rec(v: unknown): Record<string, unknown> {
+  return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
+}
+
+function itemsLabel(items: unknown): string {
+  if (!Array.isArray(items)) return '';
+  return items
+    .map((raw) => {
+      const i = rec(raw);
+      const name = typeof i.name === 'string' ? i.name : '';
+      if (!name) return '';
+      const q = typeof i.quantity === 'number' ? ` ${i.quantity}${typeof i.unit === 'string' && i.unit ? ` ${i.unit}` : ''}` : '';
+      return `${name}${q}`;
+    })
+    .filter(Boolean)
+    .join(', ');
+}
+
+function evidenceParts(
+  type: string,
+  data: Record<string, unknown>,
+  laterRowExists = false,
+): string[] {
+  switch (type) {
+    case 'recipe_created':
+    case 'recipe_updated': {
+      const name = typeof data.recipeName === 'string' ? data.recipeName : '?';
+      const id = typeof data.recipeId === 'string' ? ` id=${data.recipeId}` : '';
+      return [`${type} '${name}'${id}, ingredientCount=${data.ingredientCount ?? '?'}`];
+    }
+    case 'shopping_list_updated': {
+      const n = Array.isArray(data.items) ? data.items.length : (data.itemsAdded ?? '?');
+      const total = typeof data.totalCount === 'number' ? `, totalCount=${data.totalCount}` : '';
+      return [`shopping_list_updated itemsAdded=${n}${total}: ${itemsLabel(data.items)}`];
+    }
+    case 'pantry_updated': {
+      const n = Array.isArray(data.items) ? data.items.length : '?';
+      return [`pantry_updated items=${n}: ${itemsLabel(data.items)}`];
+    }
+    case 'meal_plan_updated': {
+      const n = typeof data.mealsScheduled === 'number' ? data.mealsScheduled : 1;
+      const r =
+        typeof data.recipesCreated === 'number' || typeof data.recipesLinked === 'number'
+          ? `, recipesCreated=${data.recipesCreated ?? 0}, recipesLinked=${data.recipesLinked ?? 0}`
+          : '';
+      const ap = typeof data.alreadyPlanned === 'number' && data.alreadyPlanned > 0 ? `, alreadyPlanned=${data.alreadyPlanned}` : '';
+      const sr = data.shoppingReconciled as { removedRows?: number; reducedRows?: number } | undefined;
+      const rec = sr && (sr.removedRows || sr.reducedRows) ? `, shoppingReconciled=${sr.removedRows ?? 0} removed/${sr.reducedRows ?? 0} reduced` : '';
+      return [`meal_plan_updated mealsScheduled=${n}${r}${ap}${rec}`];
+    }
+    case 'preferences_updated':
+      return ['preferences_updated'];
+    case 'multi_action': {
+      const actions = Array.isArray(data.actions) ? data.actions : [];
+      return actions.flatMap((a) => {
+        const act = rec(a);
+        return evidenceParts(typeof act.type === 'string' ? act.type : '', rec(act.data));
+      });
+    }
+    case 'interrupt': {
+      const tools = Array.isArray(data.pendingTools) ? data.pendingTools : [];
+      const names = tools
+        .map((t) => {
+          const o = rec(t);
+          return typeof o.name === 'string' ? o.name : '';
+        })
+        .filter(Boolean);
+      // Steps already applied earlier in the same turn (approved before this next card).
+      const prior = rec(data.priorCard);
+      const priorParts =
+        typeof prior.type === 'string'
+          ? evidenceParts(prior.type, rec(prior.data)).map((p) => `EXECUTED (ground truth): ${p}`)
+          : [];
+      const label = names.join(', ') || 'tools';
+      const resolved = typeof data.resolved === 'string' ? data.resolved : '';
+      if (resolved === 'rejected' || resolved === 'expired') {
+        return [...priorParts, `Approval card: ${label} — user ${resolved.toUpperCase()}; NOT executed`];
+      }
+      if (resolved === 'approved' || laterRowExists) {
+        return [
+          ...priorParts,
+          `Approval card: ${label} — user APPROVED; EXECUTED (results in the later messages)`,
+        ];
+      }
+      return [...priorParts, `pending approval, NOT yet executed: ${label}`];
+    }
+    default:
+      return [];
+  }
+}
+
+/**
+ * Compact, machine-written note of what an assistant message's tools actually did, derived
+ * from its stored response_type + card_data. Empty string when there is nothing to report.
+ */
+export function toolEvidenceNote(
+  responseType: string | null | undefined,
+  cardDataJson: string | null | undefined,
+  laterAssistantRowExists = false,
+): string {
+  if (!responseType || responseType === 'text' || !cardDataJson) return '';
+  let data: Record<string, unknown>;
+  try {
+    data = rec(JSON.parse(cardDataJson));
+  } catch {
+    return '';
+  }
+  const parts = evidenceParts(responseType, data, laterAssistantRowExists).filter(Boolean);
+  if (parts.length === 0) return '';
+  let body = parts.join('; ');
+  const max = EVIDENCE_MAX_CHARS - EVIDENCE_PREFIX.length - 1;
+  if (body.length > max) body = `${body.slice(0, max - 1)}…`;
+  return `${EVIDENCE_PREFIX}${body}]`;
+}
+
+function toolRunsOf(cardDataJson: string | null | undefined) {
+  if (!cardDataJson) return [];
+  try {
+    return parseToolsRun(rec(JSON.parse(cardDataJson))[TOOLS_RUN_KEY]);
+  } catch {
+    return [];
+  }
+}
+
 export async function getRecentMessagesForModel(
   db: D1Database,
   userId: string,
@@ -388,17 +580,41 @@ export async function getRecentMessagesForModel(
 ): Promise<Array<{ role: 'user' | 'assistant'; content: string }>> {
   const { results } = await db
     .prepare(
-      `SELECT role, content FROM ai_messages WHERE user_id = ? AND session_id = ? ORDER BY created_at DESC LIMIT ?`,
+      `SELECT role, content, response_type, card_data FROM ai_messages WHERE user_id = ? AND session_id = ? ORDER BY created_at DESC LIMIT ?`,
     )
     .bind(userId, sessionId, limit)
-    .all<{ role: string; content: string }>();
+    .all<{
+      role: string;
+      content: string;
+      response_type?: string | null;
+      card_data?: string | null;
+    }>();
 
-  return (results ?? [])
-    .reverse()
-    .map((row) => ({
-      role: row.role as 'user' | 'assistant',
-      content: row.content,
-    }));
+  const rows = (results ?? []).reverse();
+  // An interrupt row followed by a later assistant row was already resolved by the user.
+  let laterAssistant = false;
+  const laterFlags = new Array<boolean>(rows.length).fill(false);
+  for (let i = rows.length - 1; i >= 0; i--) {
+    laterFlags[i] = laterAssistant;
+    if (rows[i]!.role === 'assistant') laterAssistant = true;
+  }
+  return rows.map((row, i) => {
+      let note = '';
+      if (row.role === 'assistant') {
+        note = wrapInternalNotes(
+          [
+            toolEvidenceNote(row.response_type, row.card_data, laterFlags[i]),
+            dataSourcesNote(toolRunsOf(row.card_data)),
+          ]
+            .filter(Boolean)
+            .join('\n'),
+        );
+      }
+      return {
+        role: row.role as 'user' | 'assistant',
+        content: note ? `${row.content}\n\n${note}` : row.content,
+      };
+    });
 }
 
 export async function tryAcquireSessionLock(
@@ -596,9 +812,27 @@ export async function insertHitlOutcomeMessage(
     content: string;
     responseType?: string;
     cardData?: Record<string, unknown>;
+    decision?: 'approve' | 'reject' | 'expire';
   },
 ): Promise<void> {
   const now = nowUnixSeconds();
+  if (input.decision) {
+    // Record the user's decision on the newest unresolved approval card of this session.
+    const resolved =
+      input.decision === 'approve' ? 'approved' : input.decision === 'reject' ? 'rejected' : 'expired';
+    await db
+      .prepare(
+        `UPDATE ai_messages SET card_data = json_set(card_data, '$.resolved', ?)
+         WHERE id = (
+           SELECT id FROM ai_messages
+           WHERE user_id = ? AND session_id = ? AND role = 'assistant' AND response_type = 'interrupt'
+             AND card_data IS NOT NULL AND json_extract(card_data, '$.resolved') IS NULL
+             AND id != ?
+           ORDER BY created_at DESC, rowid DESC LIMIT 1)`,
+      )
+      .bind(resolved, input.userId, input.sessionId, `hitl-${input.interruptId}`.slice(0, 200))
+      .run();
+  }
   await db
     .prepare(
       `INSERT OR IGNORE INTO ai_messages

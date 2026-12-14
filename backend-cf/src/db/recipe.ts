@@ -1,4 +1,6 @@
 import { nowUnixSeconds } from '../lib/time';
+import { ensureUncategorizedFolder } from './folder';
+import { normalizeIngredientLine, readRowAmount } from './ingredient-identity';
 import { selectInChunks, type PageParams } from './sql-utils';
 
 export type RecipeRow = {
@@ -21,6 +23,9 @@ export type RecipeIngredientRow = {
   unit: string | null;
   ingredient_id: string | null;
   sort_order: number;
+  /** Vague amount ("少許"); such rows have quantity 0, unit '' and a CLEAN name. */
+  amount_note?: string | null;
+  canonical_key?: string | null;
 };
 
 export type RecipeIngredientDto = {
@@ -28,6 +33,8 @@ export type RecipeIngredientDto = {
   quantity: number;
   unit: string;
   ingredient_id?: string;
+  /** Present for vague amounts ("少許", "to taste"): quantity is 0 and must not be shown as a number. */
+  amount_note?: string;
 };
 
 export type RecipeDto = {
@@ -44,6 +51,10 @@ export type RecipeIngredientInput = {
   quantity: number;
   unit: string;
   ingredient_id?: string;
+  /** Vague amount ("少許", "to taste"). Clean `name` + note; stored in recipe_ingredients.amount_note. */
+  amount_note?: string;
+  /** Optional english singular key from the model; stored as canonical_key. */
+  canonical_en?: string;
 };
 
 export type RecipeInput = {
@@ -65,24 +76,61 @@ function quantityFromRow(raw: string | null): number {
   return Number.isFinite(n) ? n : 0;
 }
 
-export function instructionsToText(instructions: string | string[]): string {
-  if (Array.isArray(instructions)) {
-    return instructions.map((s) => s.trim()).filter(Boolean).join('\n');
-  }
-  return instructions ?? '';
+/** A serving-size line that older saves put in front of the steps ("Serves 2."). */
+const SERVES_LINE_RE = /^Serves\s+(\d+)\.?$/i;
+
+/** Servings from a leading "Serves N." line, else null. */
+export function servesFromLines(lines: readonly string[]): number | null {
+  const m = SERVES_LINE_RE.exec((lines[0] ?? '').trim());
+  return m ? Number(m[1]) : null;
 }
 
-export function instructionsFromText(raw: string): string[] {
-  if (!raw.trim()) return [];
-  return raw.split('\n').map((s) => s.trim()).filter(Boolean);
+/** Drop a leading "Serves N." line: it is not a cooking step. */
+export function stripServesLine(lines: string[]): string[] {
+  return SERVES_LINE_RE.test((lines[0] ?? '').trim()) ? lines.slice(1) : lines;
+}
+
+/** Splits "1. a 2. b 3. c" (one line) at each numbered marker; null when it is not that shape. */
+function splitInlineNumbered(line: string): string[] | null {
+  const markers = [...line.matchAll(/(?:^|\s)(\d{1,2})[.)、]\s*(?=\S)/g)];
+  if (markers.length < 2 || markers[0]!.index !== 0) return null;
+  // Must be numbered 1, 2, 3, ... in order (so "add 2. 5 cups" style prose is left alone).
+  if (!markers.every((m, i) => Number(m[1]) === i + 1)) return null;
+  const parts: string[] = [];
+  for (let i = 0; i < markers.length; i++) {
+    const start = markers[i]!.index! + markers[i]![0].length;
+    const end = i + 1 < markers.length ? markers[i + 1]!.index! : line.length;
+    const part = line.slice(start, end).trim();
+    if (part) parts.push(part);
+  }
+  return parts.length >= 2 ? parts : null;
+}
+
+/**
+ * THE step normaliser. Accepts a string (\n, \r\n, or "1. a 2. b 3. c" on one line) or a
+ * string[] and returns clean step lines; the API response is always string[].
+ */
+export function instructionsFromText(raw: string | readonly string[]): string[] {
+  const lines = (Array.isArray(raw) ? [...raw] : String(raw ?? '').split(/\r\n|\r|\n/))
+    .flatMap((l) => String(l).split(/\r\n|\r|\n/))
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const out = lines.length === 1 ? (splitInlineNumbered(lines[0]!) ?? lines) : lines;
+  return stripServesLine(out);
+}
+
+export function instructionsToText(instructions: string | string[]): string {
+  return instructionsFromText(instructions ?? '').join('\n');
 }
 
 function toIngredientDto(row: RecipeIngredientRow): RecipeIngredientDto {
-  const dto: RecipeIngredientDto = {
-    name: row.name,
-    quantity: quantityFromRow(row.quantity),
-    unit: row.unit ?? 'pcs',
-  };
+  const quantity = quantityFromRow(row.quantity);
+  // amount_note wins; a legacy "name（少許）" suffix is only a fallback for old rows.
+  const amount = readRowAmount(row);
+  // Vague lines expose a CLEAN name + amount_note, quantity 0 and unit '' (never "name（少許）0").
+  const dto: RecipeIngredientDto = amount.note
+    ? { name: amount.name, quantity: 0, unit: '', amount_note: amount.note }
+    : { name: row.name, quantity, unit: row.unit ?? 'pcs' };
   if (row.ingredient_id) dto.ingredient_id = row.ingredient_id;
   return dto;
 }
@@ -116,7 +164,7 @@ export async function listRecipeIngredientRows(
 ): Promise<RecipeIngredientRow[]> {
   const result = await db
     .prepare(
-      `SELECT * FROM recipe_ingredients WHERE recipe_id = ? ORDER BY sort_order ASC`,
+      `SELECT * FROM recipe_ingredients WHERE recipe_id = ? ORDER BY sort_order ASC, rowid ASC`,
     )
     .bind(recipeId)
     .all<RecipeIngredientRow>();
@@ -131,7 +179,7 @@ export async function listRecipes(
 ): Promise<RecipeRow[]> {
   const q = query?.trim();
   // Optional paging keeps a stable order via an id tie-breaker; unpaged SQL is unchanged.
-  const tail = page ? ' ORDER BY created_at ASC, id ASC LIMIT ? OFFSET ?' : ' ORDER BY created_at ASC';
+  const tail = page ? ' ORDER BY created_at ASC, id ASC LIMIT ? OFFSET ?' : ' ORDER BY created_at ASC, id ASC';
   const sql = q
     ? `SELECT * FROM recipes
        WHERE user_id = ? AND INSTR(LOWER(meal_name), LOWER(?)) > 0${tail}`
@@ -168,15 +216,21 @@ function buildIngredientRows(
   recipeId: string,
   ingredients: RecipeIngredientInput[],
 ): RecipeIngredientRow[] {
-  return ingredients.map((ing, i) => ({
-    id: crypto.randomUUID(),
-    recipe_id: recipeId,
-    name: ing.name,
-    quantity: String(ing.quantity),
-    unit: ing.unit,
-    ingredient_id: ing.ingredient_id ?? null,
-    sort_order: i,
-  }));
+  return ingredients.map((ing, i) => {
+    // Clean name + amount_note + canonical_key (accepts an old-style "（少許）" suffix on input).
+    const line = normalizeIngredientLine(ing, { defaultUnit: '' });
+    return {
+      id: crypto.randomUUID(),
+      recipe_id: recipeId,
+      name: line.name,
+      quantity: String(line.quantity),
+      unit: line.unit,
+      ingredient_id: ing.ingredient_id ?? null,
+      sort_order: i,
+      amount_note: line.amount_note,
+      canonical_key: line.canonical_key,
+    };
+  });
 }
 
 function insertIngredientStatements(
@@ -187,10 +241,20 @@ function insertIngredientStatements(
     db
       .prepare(
         `INSERT INTO recipe_ingredients
-          (id, recipe_id, name, quantity, unit, ingredient_id, sort_order)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          (id, recipe_id, name, quantity, unit, ingredient_id, sort_order, amount_note, canonical_key)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .bind(r.id, r.recipe_id, r.name, r.quantity, r.unit, r.ingredient_id, r.sort_order),
+      .bind(
+        r.id,
+        r.recipe_id,
+        r.name,
+        r.quantity,
+        r.unit,
+        r.ingredient_id,
+        r.sort_order,
+        r.amount_note ?? null,
+        r.canonical_key ?? null,
+      ),
   );
 }
 
@@ -203,7 +267,7 @@ export async function listIngredientRowsForRecipes(
     db,
     recipeIds,
     (ph) =>
-      `SELECT * FROM recipe_ingredients WHERE recipe_id IN (${ph}) ORDER BY sort_order ASC`,
+      `SELECT * FROM recipe_ingredients WHERE recipe_id IN (${ph}) ORDER BY sort_order ASC, rowid ASC`,
   );
   const grouped = new Map<string, RecipeIngredientRow[]>();
   for (const row of rows) {
@@ -221,10 +285,11 @@ export async function createRecipe(
 ): Promise<RecipeDto> {
   const id = crypto.randomUUID();
   const now = nowUnixSeconds();
+  const folderId = input.folder_id?.trim() || (await ensureUncategorizedFolder(db, userId));
   const row: RecipeRow = {
     id,
     user_id: userId,
-    folder_id: input.folder_id ?? null,
+    folder_id: folderId,
     meal_name: input.meal_name,
     instructions: instructionsToText(input.instructions),
     image_url: input.image_url ?? null,
@@ -339,6 +404,17 @@ export async function deleteRecipe(
   return (result.meta?.changes ?? 0) > 0;
 }
 
+/** Rows with NULL/'' folder_id (older recipes) are shown in the Uncategorized folder. */
+export async function withDefaultFolder(
+  db: D1Database,
+  userId: string,
+  rows: RecipeRow[],
+): Promise<RecipeRow[]> {
+  if (!rows.some((r) => !r.folder_id)) return rows;
+  const folderId = await ensureUncategorizedFolder(db, userId);
+  return rows.map((r) => (r.folder_id ? r : { ...r, folder_id: folderId }));
+}
+
 export async function getRecipeDto(
   db: D1Database,
   userId: string,
@@ -346,6 +422,7 @@ export async function getRecipeDto(
 ): Promise<RecipeDto | null> {
   const row = await getRecipe(db, userId, id);
   if (!row) return null;
+  const [withFolder] = await withDefaultFolder(db, userId, [row]);
   const ingredients = await listRecipeIngredientRows(db, id);
-  return toRecipeDto(row, ingredients);
+  return toRecipeDto(withFolder!, ingredients);
 }

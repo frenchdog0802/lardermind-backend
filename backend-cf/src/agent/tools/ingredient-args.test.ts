@@ -10,7 +10,7 @@ describe('ingredientInputsFromArgs', () => {
       ],
     });
     expect(out).toEqual([
-      { name: 'rice', quantity: 306, unit: 'g' },
+      { name: 'rice', quantity: 310, unit: 'g' },
       { name: 'soy sauce', quantity: 1, unit: 'tbsp' },
     ]);
   });

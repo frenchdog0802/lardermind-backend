@@ -63,12 +63,19 @@ describe('real SQL: recipes', () => {
 
   it('a failing ingredient insert rolls the whole create back', async () => {
     const { db, sqlite } = setup();
+    // The second ingredient insert aborts: the recipe row must roll back with it.
+    sqlite.exec(
+      `CREATE TRIGGER boom BEFORE INSERT ON recipe_ingredients WHEN NEW.name = 'boom'
+       BEGIN SELECT RAISE(ABORT, 'boom'); END`,
+    );
     await expect(
       createRecipe(db, U, {
         meal_name: 'Broken',
         instructions: [],
-        // quantity NaN stringifies fine; force a NOT NULL violation via a null name.
-        ingredients: [{ name: null as unknown as string, quantity: 1, unit: 'g' }],
+        ingredients: [
+          { name: 'ok', quantity: 1, unit: 'g' },
+          { name: 'boom', quantity: 1, unit: 'g' },
+        ],
       }),
     ).rejects.toThrow();
     expect(sqlite.prepare('SELECT COUNT(*) AS n FROM recipes').get()).toEqual({ n: 0 });
@@ -208,16 +215,16 @@ describe('real SQL: soft delete', () => {
 });
 
 describe('real SQL: shopping merge-add converts compatible units', () => {
-  it('Salt 22.5 g + 100 g = 122.5 g; 1 kg converts; pcs stays separate', async () => {
+  it('Salt 22.5 g + 100 g = 125 g (kitchen-rounded); 1 kg converts; pcs stays separate', async () => {
     const { db } = setup();
     await createShoppingListItem(db, U, { name: 'Salt', quantity: 22.5, unit: 'g' });
     const a = await mergeAddShoppingListItem(db, U, { name: 'salt', quantity: 100, unit: 'g' });
     expect(a.merged).toBe(true);
-    expect(Number(a.item.quantity)).toBe(122.5);
+    expect(Number(a.item.quantity)).toBe(125);
     const b = await mergeAddShoppingListItem(db, U, { name: 'Salt', quantity: 1, unit: 'kg' });
     expect(b.merged).toBe(true);
     expect(b.item.unit).toBe('g');
-    expect(Number(b.item.quantity)).toBe(1122.5);
+    expect(Number(b.item.quantity)).toBe(1130);
     const c = await mergeAddShoppingListItem(db, U, { name: 'Salt', quantity: 2, unit: 'pcs' });
     expect(c.merged).toBe(false);
     expect(c.item.id).not.toBe(a.item.id);

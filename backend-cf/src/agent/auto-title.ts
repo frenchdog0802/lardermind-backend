@@ -65,7 +65,7 @@ function buildTitleMessages(userMessage: string) {
     {
       role: 'system' as const,
       content:
-        'You name chat threads for a cooking and pantry assistant. Reply with ONLY a short title (about 3–8 words). No quotes, no trailing punctuation spam, no emoji unless present in the user text. Capture the topic or intent. Match the user’s language (Chinese or English).',
+        'You name chat threads for a cooking and pantry assistant. Reply with ONLY a short title (about 3–8 words). No quotes, no trailing punctuation spam, no emoji unless present in the user text. Capture the topic or intent. Match the user’s language.',
     },
     {
       role: 'user' as const,
@@ -86,6 +86,8 @@ export async function maybeAutoTitleSession(input: {
   userId: string;
   sessionId: string;
   userMessage: string;
+  /** Use this exact (already localized) title instead of asking the LLM. */
+  fixedTitle?: string;
   completeChatFn?: typeof completeChat;
 }): Promise<MaybeAutoTitleResult | null> {
   const userMessage = input.userMessage.trim();
@@ -100,8 +102,9 @@ export async function maybeAutoTitleSession(input: {
     if (!session || session.title !== DEFAULT_CHAT_TITLE) return null;
 
     const chatFn = input.completeChatFn ?? completeChat;
-    let candidate: string | null = null;
+    let candidate: string | null = input.fixedTitle ? sanitizeTitle(input.fixedTitle) : null;
     try {
+      if (candidate) throw new Error('fixed title');
       const result = await chatFn({
         env: input.env,
         messages: buildTitleMessages(userMessage),

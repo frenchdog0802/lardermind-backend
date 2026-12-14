@@ -21,6 +21,11 @@ function createDb() {
   const idem = new Map<string, IdemRow>();
 
   const db = {
+    async batch(stmts: Array<{ run: () => Promise<unknown> }>) {
+      const out: unknown[] = [];
+      for (const s of stmts) out.push(await s.run());
+      return out;
+    },
     prepare(sql: string) {
       let bound: unknown[] = [];
       return {

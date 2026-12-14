@@ -4,8 +4,10 @@ import {
   isNegativeReply,
   looksLikeConfirmingWriteOffer,
   looksLikeFalseMutationSuccess,
+  looksLikeInformationalQuestion,
   looksLikeMutatingUserRequest,
 } from './mutating-intent';
+import { looksLikeMealPlanRequest } from './plan-intent';
 
 describe('looksLikeMutatingUserRequest', () => {
   it('detects Chinese add-to-inventory requests', () => {
@@ -133,5 +135,32 @@ describe('isAffirmativeReply / isNegativeReply', () => {
     expect(
       looksLikeConfirmingWriteOffer('yes, save it', 'Would you like me to save this to your pantry?'),
     ).toBe(true);
+  });
+});
+
+describe('questions are never mutation / plan requests', () => {
+  it.each([
+    'Did you save the dishes as recipes?',
+    'did you add the eggs to my shopping list?',
+    'Are you sure?',
+    'How many eggs are on my shopping list?',
+    'Have you scheduled the meal plan?',
+    '你有沒有把這些菜存成食譜？',
+    '是否已經加入購物清單',
+    '你確定嗎',
+    '購物清單有多少顆蛋？',
+  ])('%s', (t) => {
+    expect(looksLikeInformationalQuestion(t)).toBe(true);
+    expect(looksLikeMutatingUserRequest(t)).toBe(false);
+    expect(looksLikeMealPlanRequest(t)).toBe(false);
+  });
+
+  it.each([
+    'Plan 7 dinners starting today. My pantry is empty.',
+    'add eggs to shopping list',
+    'save the recipe',
+    '幫我新增三份豬肉到庫存',
+  ])('real requests are unaffected: %s', (t) => {
+    expect(looksLikeInformationalQuestion(t)).toBe(false);
   });
 });

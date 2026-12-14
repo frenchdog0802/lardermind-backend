@@ -1,12 +1,11 @@
-/** Tools guests may call (first-win paste → createRecipe → suggest). */
+/** Read-only tools guests may call. Guests never get mutating tools, so no approval card is ever produced. */
 export const GUEST_TOOL_ALLOWLIST = new Set([
   'listPantry',
   'listMyRecipes',
   'getRecipeDetails',
   'getPreferences',
+  'getShoppingList',
   'suggestMealsFromPantry',
-  'addPantryItems',
-  'createRecipe',
 ]);
 
 export function isGuestAllowedTool(name: string): boolean {

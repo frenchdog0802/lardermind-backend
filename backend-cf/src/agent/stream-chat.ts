@@ -6,6 +6,7 @@ import {
 } from '../lib/safe-error';
 import { formatSseEvent, sseResponse } from '../lib/sse';
 import { runAgentTurn } from './agent-loop';
+import { normalizeChatLanguage, resolveChatLanguage, t } from './language';
 import { maybeAutoTitleSession } from './auto-title';
 
 type StreamChatInput = {
@@ -58,6 +59,10 @@ export function streamCookingChat(env: Env, input: StreamChatInput): Response {
   // Text streamed so far, to know whether the final reply was already shown.
   let streamedText = '';
 
+  // Status text is a UI string: it follows the client UI language (`language`), falling back to the
+  // message language. The reply language logic (runAgentTurn) is unchanged.
+  const statusLanguage = normalizeChatLanguage(input.language) ?? resolveChatLanguage(undefined, [input.message]);
+
   const run = (async () => {
     try {
       // Tell the client which session this turn belongs to so follow-up messages
@@ -68,7 +73,7 @@ export function streamCookingChat(env: Env, input: StreamChatInput): Response {
       );
       await writeEvent(
         'status',
-        JSON.stringify({ message: 'Thinking about your meal…' }),
+        JSON.stringify({ message: t('thinking', statusLanguage) }),
       );
 
       const turn = await runAgentTurn(env, {
@@ -101,6 +106,20 @@ export function streamCookingChat(env: Env, input: StreamChatInput): Response {
       }
 
       if (turn.kind === 'interrupt') {
+        try {
+          const titled = await maybeAutoTitleSession({
+            env,
+            db: env.DB,
+            userId: input.userId,
+            sessionId: input.sessionId,
+            userMessage: input.message,
+          });
+          if (titled) {
+            await writeEvent('session_title', JSON.stringify({ sessionId: input.sessionId, title: titled.title }));
+          }
+        } catch {
+          // Title failures must not block the chat turn.
+        }
         await writeEvent(
           'interrupt',
           JSON.stringify({

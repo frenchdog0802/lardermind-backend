@@ -19,6 +19,8 @@ import {
   listHistoryPage,
   listSessions,
   listSessionsPage,
+  repairPlaceholderTitles,
+  localizeSessionTitle,
   pendingInterruptForHistory,
   pendingInterruptFromSession,
   updateSessionTitle,
@@ -26,6 +28,7 @@ import {
 import { streamCookingChat } from '../agent/stream-chat';
 import { resumeAgentTurn, runAgentTurn } from '../agent/agent-loop';
 import { maybeAutoTitleSession } from '../agent/auto-title';
+import { normalizeChatLanguage, t } from '../agent/language';
 import { listToolNames } from '../agent/tools/definitions';
 
 function optionalClientLocalDate(
@@ -62,21 +65,25 @@ chatRoutes.get('/api/chat/sessions', async (c) => {
   const userId = c.get('userId');
   const page = parseCursorPage(c.req.query('limit'), c.req.query('before'));
   if (!page.ok) return c.json(fail(page.message), 400);
+  const lang = normalizeChatLanguage(c.req.query('language'));
   if (page.value) {
     const { sessions, hasMore, nextBefore } = await listSessionsPage(c.env.DB, userId, page.value);
-    return c.json(ok({ sessions, hasMore, nextBefore }));
+    await repairPlaceholderTitles(c.env.DB, userId, sessions);
+    return c.json(ok({ sessions: sessions.map((s) => localizeSessionTitle(s, lang)), hasMore, nextBefore }));
   }
   const sessions = await listSessions(c.env.DB, userId);
-  return c.json(ok({ sessions }));
+  await repairPlaceholderTitles(c.env.DB, userId, sessions);
+  return c.json(ok({ sessions: sessions.map((s) => localizeSessionTitle(s, lang)) }));
 });
 
 chatRoutes.post('/api/chat/sessions', async (c) => {
   const userId = c.get('userId');
-  const body = (await c.req.json<{ title?: string }>().catch(() => ({}))) as {
+  const body = (await c.req.json<{ title?: string; language?: string }>().catch(() => ({}))) as {
     title?: string;
+    language?: string;
   };
   const session = await createSession(c.env.DB, userId, body.title);
-  return c.json(ok(session));
+  return c.json(ok(localizeSessionTitle(session, normalizeChatLanguage(body.language))));
 });
 
 chatRoutes.patch('/api/chat/sessions/:id', async (c) => {
@@ -254,11 +261,26 @@ chatRoutes.post('/api/chat/send', async (c) => {
   }
 
   if (turn.kind === 'interrupt') {
+    // A turn that stops for approval still names the session (from the user's message).
+    let interruptTitle: string | undefined;
+    try {
+      const titled = await maybeAutoTitleSession({
+        env: c.env,
+        db: c.env.DB,
+        userId,
+        sessionId,
+        userMessage: body.message.trim(),
+      });
+      if (titled) interruptTitle = titled.title;
+    } catch {
+      // Title failures must not block the chat turn.
+    }
     return c.json(
       ok({
         type: 'interrupt',
         message: turn.message,
         data: turn.data,
+        ...(interruptTitle ? { title: interruptTitle } : {}),
       }),
     );
   }
@@ -319,19 +341,13 @@ chatRoutes.post('/api/chat/resume', async (c) => {
     return c.json(fail('Unexpected resume state', ErrorCodes.INTERNAL), 500);
   }
 
+  // Approval never names the session: a placeholder title is derived from the first user message.
   let autoTitle: string | undefined;
   try {
-    const titled = await maybeAutoTitleSession({
-      env: c.env,
-      db: c.env.DB,
-      userId,
-      sessionId: body.sessionId,
-      userMessage:
-        body.decision === 'approve'
-          ? 'Approved kitchen updates'
-          : 'Rejected kitchen updates',
-    });
-    if (titled) autoTitle = titled.title;
+    const [repaired] = await repairPlaceholderTitles(c.env.DB, userId, [
+      { id: body.sessionId, title: session.title },
+    ]);
+    if (repaired && repaired.title !== session.title) autoTitle = repaired.title;
   } catch {
     // Title failures must not block resume.
   }

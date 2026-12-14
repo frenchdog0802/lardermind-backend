@@ -26,7 +26,8 @@ vi.mock('../../db/recipe', async (orig) => ({
   listIngredientRowsForRecipes: async (_db: unknown, ids: string[]) =>
     new Map(ids.map((id) => [id, state.ingredients.get(id) ?? []] as const)),
 }));
-vi.mock('../../db/shopping-list', async (orig) => ({
+vi.mock('../../db/shopping-list', async (orig) => {
+  const mod = {
   ...(await orig<typeof import('../../db/shopping-list')>()),
   listShoppingListItems: async () => state.shopping,
   mergeAddShoppingListItem: async (
@@ -60,7 +61,16 @@ vi.mock('../../db/shopping-list', async (orig) => ({
     state.shopping.push(row);
     return { item: row, merged: false };
   },
-}));
+  };
+  return {
+    ...mod,
+    mergeAddShoppingListItems: async (d: unknown, u: string, items: Array<{ name: string; quantity: number; unit: string }>) => {
+      const out = [];
+      for (const it of items) out.push(await mod.mergeAddShoppingListItem(d, u, it));
+      return out;
+    },
+  };
+});
 
 // Imported after the mocks are registered.
 const { executeTool } = await import('./execute');
@@ -245,13 +255,31 @@ describe('addMealPlanShortagesToShoppingList', () => {
     state.plans = [plan('m1', '2026-11-17', null, 'pancakes')];
     const week = await computeWeekAvailability(db, 'u1', RANGE.from, RANGE.to);
     expect(week.meals[0]).toMatchObject({ status: 'short' });
-    expect(week.weekShortages).toEqual([
-      { name: 'flour', needed: 200, available: 0, unit: 'g' },
+    expect(week.weekShortages).toMatchObject([
+      { name: 'flour', needed: 200, available: 0, unit: 'g', onShoppingList: false },
     ]);
   });
 
   it('is a mutating tool so it still requires approval', async () => {
     const { isMutatingTool } = await import('./hitl');
     expect(isMutatingTool('addMealPlanShortagesToShoppingList')).toBe(true);
+  });
+});
+
+describe('display rounding of shortage / shopping results', () => {
+  it('shows 5.3333 tbsp as 5.25 tbsp in tool results and cards', async () => {
+    recipe('r1', 'Stir fry', [['vegetable oil', '5.3333', 'tbsp']]);
+    state.plans = [plan('m1', '2026-11-17', 'r1', 'Stir fry')];
+
+    const avail = await executeTool(db, 'u1', 'getMealPlanAvailability', RANGE);
+    expect(avail.content).not.toContain('5.3333');
+    expect(avail.content).toContain('5.25');
+
+    const out = await executeTool(db, 'u1', 'addMealPlanShortagesToShoppingList', RANGE);
+    expect(out.content).not.toContain('5.3333');
+    expect(JSON.stringify(out.cardData)).not.toContain('5.3333');
+    const item = (JSON.parse(out.content).items as Array<{ name: string; quantity: unknown; unit: string }>)[0];
+    expect(item.unit).toBe('tbsp');
+    expect(Number(item.quantity)).toBe(5.5); // shopping rounds up to a buyable amount, never 5.3333
   });
 });

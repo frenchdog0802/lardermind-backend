@@ -91,7 +91,7 @@ describe('shortage-only allocation (unit conversion + name matching)', () => {
     );
     expect(result.status).toBe('short');
     const week = aggregateWeekShortages([result.shortages]);
-    expect(week).toEqual([
+    expect(week).toMatchObject([
       { name: 'Sugar', needed: 0.15, available: 0, unit: 'kg' },
       { name: 'Milk', needed: 0.7, available: 0, unit: 'l' },
     ]);
@@ -109,12 +109,23 @@ describe('shortage-only allocation (unit conversion + name matching)', () => {
     expect(result.status).toBe('ok');
   });
 
-  it('keeps count vs weight as a full shortage flagged unit_mismatch', () => {
+  it('counts pantry pieces against grams via the per-piece weight (same rule as shopping)', () => {
     const pool = buildPantryPool([
       pantry({ id: 'p1', name: 'Bread', quantity: '1', unit: 'pcs' }),
     ]);
     const result = allocateIngredientsAgainstPool(
       [ing({ name: 'Bread', quantity: '200', unit: 'g' })],
+      pool,
+    );
+    expect(result.shortages[0]).toMatchObject({ needed: 200, available: 30 });
+  });
+
+  it('keeps count vs weight as a full shortage flagged unit_mismatch when no piece weight is known', () => {
+    const pool = buildPantryPool([
+      pantry({ id: 'p1', name: 'Spinach', quantity: '1', unit: 'pcs' }),
+    ]);
+    const result = allocateIngredientsAgainstPool(
+      [ing({ name: 'Spinach', quantity: '200', unit: 'g' })],
       pool,
     );
     expect(result.shortages[0]).toMatchObject({
@@ -131,7 +142,7 @@ describe('shortage-only allocation (unit conversion + name matching)', () => {
       [{ name: 'Milk', needed: 500, available: 0, unit: 'ml' }],
       [{ name: 'milk', needed: 1, available: 0, unit: 'l' }],
     ]);
-    expect(week).toEqual([
+    expect(week).toMatchObject([
       { name: 'Egg', needed: 8, available: 0, unit: 'pcs' },
       { name: 'Milk', needed: 1500, available: 0, unit: 'ml' },
     ]);

@@ -1,0 +1,4 @@
+# RCA
+- Reproduced (sqlite test): planMeals/shortage lookup resolved a planned dish to its recipe by `trim().toLowerCase()` only. A model-written name differing in whitespace/punctuation ("green  SALAD", "Green salad!") linked no recipe (planMeals even auto-created an EMPTY duplicate recipe), the meal became status `unknown` and contributed no shortages -> "0 added".
+- The tool result gave only `skipped` for list matches, so the model inferred "all already on your list" from addedCount 0. planMeals' merged step dropped `skipped` altogether.
+- Ruled out by tests: ingredientNameKey fuzzy matching with unrelated list/pantry items, convertQty pcs<->g/tbsp bogus matches, soft-reserve math. No assumeBasicSeasonings logic exists in the shortage path (olive oil is added unless pantry/list covers it).

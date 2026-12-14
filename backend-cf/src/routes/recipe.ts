@@ -11,6 +11,7 @@ import {
   listRecipes,
   toRecipeDto,
   updateRecipe,
+  withDefaultFolder,
   type RecipeIngredientInput,
   type RecipeInput,
   type RecipePatch,
@@ -47,11 +48,14 @@ function parseIngredients(raw: unknown): RecipeIngredientInput[] {
     if (!row) continue;
     const name = typeof row.name === 'string' ? row.name.trim() : '';
     if (!name) continue;
-    const quantity = parseQuantity(row.quantity);
+    const note = typeof row.amount_note === 'string' ? row.amount_note.trim() : '';
+    const quantity = parseQuantity(row.quantity) ?? (note ? 0 : null);
     if (quantity === null) continue;
     const unit =
-      typeof row.unit === 'string' && row.unit.trim() ? row.unit.trim() : 'pcs';
+      typeof row.unit === 'string' && row.unit.trim() ? row.unit.trim() : note ? '' : 'pcs';
     const ing: RecipeIngredientInput = { name, quantity, unit };
+    if (note) ing.amount_note = note;
+    if (typeof row.canonical_en === 'string' && row.canonical_en.trim()) ing.canonical_en = row.canonical_en.trim();
     if (typeof row.ingredient_id === 'string' && row.ingredient_id.trim()) {
       ing.ingredient_id = row.ingredient_id.trim();
     }
@@ -153,7 +157,11 @@ recipeRoutes.get('/api/recipe', async (c) => {
   const userId = c.get('userId');
   const page = parsePage(c.req.query('limit'), c.req.query('cursor'));
   if (!page.ok) return c.json(fail(page.message), 400);
-  const rows = await listRecipes(c.env.DB, userId, c.req.query('q'), page.value);
+  const rows = await withDefaultFolder(
+    c.env.DB,
+    userId,
+    await listRecipes(c.env.DB, userId, c.req.query('q'), page.value),
+  );
   const byRecipe = await listIngredientRowsForRecipes(
     c.env.DB,
     rows.map((r) => r.id),

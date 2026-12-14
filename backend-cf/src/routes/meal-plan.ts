@@ -5,6 +5,7 @@ import type { AuthVariables } from '../middleware/auth';
 import { ErrorCodes } from '../lib/error-codes';
 import { requireAuth, requireNonGuest } from '../middleware/auth';
 import {
+  backfillPlanRecipeIds,
   computeWeekAvailability,
   confirmMealPlan,
   createMealPlan,
@@ -19,6 +20,8 @@ import {
   type MealPlanInput,
   type MealPlanPatch,
 } from '../db/meal-plan';
+import { addPlanShortagesToShoppingList } from '../db/plan-shopping';
+import { labelLangFrom } from '../db/banner-labels';
 
 export const mealPlanRoutes = new Hono<{
   Bindings: Env;
@@ -114,8 +117,41 @@ mealPlanRoutes.get('/api/meal-plan/availability', async (c) => {
   if (from > to) {
     return c.json(fail('from must be on or before to'), 400);
   }
-  const result = await computeWeekAvailability(c.env.DB, userId, from, to);
+  const lang = labelLangFrom(c.req.query('lang') ?? c.req.header('Accept-Language'));
+  const result = await computeWeekAvailability(c.env.DB, userId, from, to, { lang });
   return c.json(ok(result));
+});
+
+/**
+ * Add the range's still-missing items (availability `banner.need`) to the shopping list.
+ * Idempotent: a repeat adds nothing. Returns the add summary plus the fresh availability so the
+ * client can re-render the banner from the server's answer.
+ */
+mealPlanRoutes.post('/api/meal-plan/shortages-to-shopping', async (c) => {
+  const userId = c.get('userId');
+  const body = asRecord(await c.req.json().catch(() => null)) ?? {};
+  const from = typeof body.from === 'string' ? body.from.trim() : '';
+  const to = typeof body.to === 'string' ? body.to.trim() : '';
+  if (!DATE_RE.test(from) || !DATE_RE.test(to)) {
+    return c.json(fail('from and to are required as YYYY-MM-DD'), 400);
+  }
+  if (from > to) {
+    return c.json(fail('from must be on or before to'), 400);
+  }
+  const result = await addPlanShortagesToShoppingList(c.env.DB, userId, from, to);
+  const lang = labelLangFrom(
+    (typeof body.lang === 'string' ? body.lang : undefined) ?? c.req.query('lang') ?? c.req.header('Accept-Language'),
+  );
+  const availability = await computeWeekAvailability(c.env.DB, userId, from, to, { lang });
+  return c.json(
+    ok({
+      addedCount: result.created.length,
+      items: result.created,
+      skipped: result.skipped,
+      totalCount: result.counts.totalCount,
+      availability,
+    }),
+  );
 });
 
 mealPlanRoutes.get('/api/meal-plan/pending-confirm', async (c) => {
@@ -146,7 +182,11 @@ mealPlanRoutes.get('/api/meal-plan', async (c) => {
   if ((from && !DATE_RE.test(from)) || (to && !DATE_RE.test(to))) {
     return c.json(fail('from and to must be YYYY-MM-DD'), 400);
   }
-  const rows = await listMealPlans(c.env.DB, userId, c.req.query('query'), { from, to });
+  const rows = await backfillPlanRecipeIds(
+    c.env.DB,
+    userId,
+    await listMealPlans(c.env.DB, userId, c.req.query('query'), { from, to }),
+  );
   return c.json(ok(rows.map(toMealPlanDto)));
 });
 

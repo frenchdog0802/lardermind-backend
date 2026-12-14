@@ -64,7 +64,7 @@ describe('HITL helpers', () => {
           },
         ],
       }),
-    ).toBe('2 meals (2026-10-15…2026-10-16): 2026-10-15 A; 2026-10-16 B');
+    ).toBe('2 meals (2026-10-15…2026-10-16): 2026-10-15 A; 2026-10-16 B; then add missing ingredients to the shopping list');
   });
 
   it('planMeals approval lists every proposed dish per date (main + side)', () => {
@@ -76,7 +76,7 @@ describe('HITL helpers', () => {
     const summary = argsSummary('planMeals', { meals });
     expect(summary).toBe(
       '10 meals (2026-11-20…2026-11-24): 2026-11-20 Main 1, Side 1; 2026-11-21 Main 2, Side 2; ' +
-        '2026-11-22 Main 3, Side 3; 2026-11-23 Main 4, Side 4; 2026-11-24 Main 5, Side 5',
+        '2026-11-22 Main 3, Side 3; 2026-11-23 Main 4, Side 4; 2026-11-24 Main 5, Side 5; then add missing ingredients to the shopping list',
     );
   });
 
@@ -92,7 +92,7 @@ describe('HITL helpers', () => {
         },
         'zh',
       ),
-    ).toBe('2 道菜 (2026-11-20): 2026-11-20 紅燒排骨, 蒜炒菠菜');
+    ).toBe('2 道菜 (2026-11-20): 2026-11-20 紅燒排骨, 蒜炒菠菜; 然後把缺少的食材加入購物清單');
     expect(argsSummary('updatePreferences', {}, 'zh')).toBe('更新偏好設定');
     expect(argsSummary('updatePreferences', {})).toBe('update preferences');
     expect(
@@ -111,7 +111,8 @@ describe('HITL helpers', () => {
     }));
     const summary = argsSummary('planMeals', { meals });
     expect(summary.startsWith('15 meals (2026-11-10…2026-11-17): 2026-11-10 dinner: Dish 0 / lunch: Dish 1;')).toBe(true);
-    expect(summary.endsWith(' +3 more')).toBe(true);
+    expect(summary.endsWith(' +3 more; then add missing ingredients to the shopping list')).toBe(true);
+    expect(argsSummary('planMeals', { meals, addShortagesToShoppingList: false }).endsWith(' +3 more')).toBe(true);
     expect(summary).not.toContain('Dish 12');
   });
 
