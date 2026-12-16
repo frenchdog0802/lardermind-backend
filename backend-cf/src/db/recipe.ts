@@ -2,6 +2,7 @@ import { nowUnixSeconds } from '../lib/time';
 import { ensureUncategorizedFolder } from './folder';
 import { normalizeIngredientLine, readRowAmount } from './ingredient-identity';
 import { selectInChunks, type PageParams } from './sql-utils';
+import { readStoredNutrition, type Nutrition, type NutritionSource } from '../lib/nutrition';
 
 export type RecipeRow = {
   id: string;
@@ -13,6 +14,11 @@ export type RecipeRow = {
   image_public_id: string | null;
   created_at: number | null;
   updated_at: number | null;
+  /** Migration 0019 (optional: test fixtures omit them). */
+  servings?: number | null;
+  nutrition_json?: string | null;
+  nutrition_source?: string | null;
+  nutrition_updated_at?: number | null;
 };
 
 export type RecipeIngredientRow = {
@@ -37,6 +43,13 @@ export type RecipeIngredientDto = {
   amount_note?: string;
 };
 
+/** Per-serving ESTIMATE as exposed by the API (flat numbers + provenance). */
+export type RecipeNutritionDto = Nutrition & {
+  source: NutritionSource;
+  /** Unix seconds of the last write; null when unknown. */
+  updated_at: number | null;
+};
+
 export type RecipeDto = {
   id: string;
   folder_id: string;
@@ -44,6 +57,10 @@ export type RecipeDto = {
   instructions: string[];
   ingredients: RecipeIngredientDto[];
   image: { url: string; public_id: string } | null;
+  /** Servings the quantities make: stored value, else legacy "Serves N." line, else null. */
+  servings: number | null;
+  /** Per-serving nutrition estimate, or null when none has been stored. */
+  nutrition: RecipeNutritionDto | null;
 };
 
 export type RecipeIngredientInput = {
@@ -64,6 +81,10 @@ export type RecipeInput = {
   ingredients: RecipeIngredientInput[];
   image_url?: string;
   image_public_id?: string;
+  servings?: number | null;
+  /** Per-serving estimate stored with the recipe (null clears; source defaults to 'user'). */
+  nutrition?: Nutrition | null;
+  nutrition_source?: NutritionSource;
 };
 
 export type RecipePatch = Partial<Omit<RecipeInput, 'ingredients'>> & {
@@ -83,6 +104,15 @@ const SERVES_LINE_RE = /^Serves\s+(\d+)\.?$/i;
 export function servesFromLines(lines: readonly string[]): number | null {
   const m = SERVES_LINE_RE.exec((lines[0] ?? '').trim());
   return m ? Number(m[1]) : null;
+}
+
+/** Servings from a "Serves N." first line of raw instructions (string or lines), else null. */
+function servesInInstructions(raw: string | readonly string[]): number | null {
+  const lines = (Array.isArray(raw) ? [...raw] : String(raw ?? '').split(/\r\n|\r|\n/))
+    .flatMap((l) => String(l).split(/\r\n|\r|\n/))
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return servesFromLines(lines);
 }
 
 /** Drop a leading "Serves N." line: it is not a cooking step. */
@@ -155,7 +185,86 @@ export function toRecipeDto(
       .sort((a, b) => a.sort_order - b.sort_order)
       .map(toIngredientDto),
     image,
+    servings: effectiveServings(row),
+    nutrition: nutritionDtoFromRow(row),
   };
+}
+
+/** Stored servings, else the legacy leading "Serves N." line of the raw instructions. */
+export function effectiveServings(
+  row: Pick<RecipeRow, 'servings' | 'instructions'>,
+): number | null {
+  if (row.servings != null && Number.isInteger(row.servings) && row.servings > 0) return row.servings;
+  const lines = String(row.instructions ?? '')
+    .split(/\r\n|\r|\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  return servesFromLines(lines);
+}
+
+export function nutritionDtoFromRow(
+  row: Pick<RecipeRow, 'nutrition_json' | 'nutrition_source' | 'nutrition_updated_at'>,
+): RecipeNutritionDto | null {
+  const n = readStoredNutrition(row.nutrition_json);
+  if (!n) return null;
+  return {
+    ...n,
+    source: row.nutrition_source === 'user' ? 'user' : 'llm',
+    updated_at: row.nutrition_updated_at ?? null,
+  };
+}
+
+type NutritionColumns = Pick<
+  RecipeRow,
+  'nutrition_json' | 'nutrition_source' | 'nutrition_updated_at'
+>;
+
+/** Column values for a (possibly absent) nutrition estimate. */
+function nutritionColumns(
+  nutrition: Nutrition | null | undefined,
+  source: NutritionSource | undefined,
+  now: number,
+): NutritionColumns {
+  const n = nutrition ? readStoredNutrition(JSON.stringify(nutrition)) : null;
+  return n
+    ? { nutrition_json: JSON.stringify(n), nutrition_source: source ?? 'user', nutrition_updated_at: now }
+    : { nutrition_json: null, nutrition_source: null, nutrition_updated_at: null };
+}
+
+/** What affects nutrition: names, amounts and units of the ingredients (order is irrelevant). */
+function ingredientFingerprint(rows: RecipeIngredientRow[]): string {
+  return JSON.stringify(
+    rows
+      .map(
+        (r) =>
+          `${(r.name ?? '').trim().toLowerCase()}|${Number(r.quantity ?? 0)}|${(r.unit ?? '').trim().toLowerCase()}|${(r.amount_note ?? '').trim().toLowerCase()}`,
+      )
+      .sort(),
+  );
+}
+
+/** Overwrite only the nutrition columns (refresh / AI estimate). `servings` (when given) is stored too. */
+export async function setRecipeNutrition(
+  db: D1Database,
+  userId: string,
+  id: string,
+  nutrition: Nutrition,
+  source: NutritionSource,
+  servings?: number | null,
+): Promise<RecipeNutritionDto | null> {
+  const now = nowUnixSeconds();
+  const cols = nutritionColumns(nutrition, source, now);
+  if (!cols.nutrition_json) return null;
+  const res = await db
+    .prepare(
+      `UPDATE recipes SET nutrition_json = ?, nutrition_source = ?, nutrition_updated_at = ?,
+              servings = COALESCE(?, servings)
+       WHERE id = ? AND user_id = ?`,
+    )
+    .bind(cols.nutrition_json, cols.nutrition_source, now, servings ?? null, id, userId)
+    .run();
+  if ((res.meta?.changes ?? 0) === 0) return null;
+  return nutritionDtoFromRow(cols);
 }
 
 export async function listRecipeIngredientRows(
@@ -296,6 +405,8 @@ export async function createRecipe(
     image_public_id: input.image_public_id ?? null,
     created_at: now,
     updated_at: now,
+    servings: input.servings ?? servesInInstructions(input.instructions),
+    ...nutritionColumns(input.nutrition, input.nutrition_source, now),
   };
   const ingredientRows = buildIngredientRows(id, input.ingredients ?? []);
 
@@ -304,8 +415,9 @@ export async function createRecipe(
     db
       .prepare(
         `INSERT INTO recipes
-          (id, user_id, folder_id, meal_name, instructions, image_url, image_public_id, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          (id, user_id, folder_id, meal_name, instructions, image_url, image_public_id, created_at, updated_at,
+           servings, nutrition_json, nutrition_source, nutrition_updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .bind(
         row.id,
@@ -317,6 +429,10 @@ export async function createRecipe(
         row.image_public_id,
         now,
         now,
+        row.servings ?? null,
+        row.nutrition_json ?? null,
+        row.nutrition_source ?? null,
+        row.nutrition_updated_at ?? null,
       ),
     ...insertIngredientStatements(db, ingredientRows),
   ]);
@@ -348,12 +464,46 @@ export async function updateRecipe(
     updated_at: nowUnixSeconds(),
   };
 
+  // Servings: an explicit patch wins (null clears the stored value).
+  const priorServings = effectiveServings(existing);
+  // A "Serves N." line in new instructions is stripped from the steps, so keep it as servings.
+  const servingsPatch =
+    patch.servings !== undefined
+      ? patch.servings
+      : patch.instructions !== undefined
+        ? servesInInstructions(patch.instructions)
+        : undefined;
+  if (servingsPatch != null || patch.servings === null) row.servings = servingsPatch ?? null;
+  // Persist a legacy "Serves N." value before any rewrite of the instructions drops the line.
+  else if (row.servings == null && priorServings != null) row.servings = priorServings;
+
+  let newIngredientRows: RecipeIngredientRow[] | null = null;
+  let ingredientsChanged = false;
+  if (patch.ingredients !== undefined) {
+    newIngredientRows = buildIngredientRows(id, patch.ingredients);
+    ingredientsChanged =
+      ingredientFingerprint(newIngredientRows) !==
+      ingredientFingerprint(await listRecipeIngredientRows(db, id));
+  }
+
+  // Nutrition: an explicit patch wins; otherwise a changed ingredient list or serving count
+  // makes the stored estimate stale, so it is cleared (never left showing wrong numbers).
+  if (patch.nutrition !== undefined) {
+    Object.assign(row, nutritionColumns(patch.nutrition, patch.nutrition_source, row.updated_at!));
+  } else if (existing.nutrition_json) {
+    const servingsChanged = servingsPatch !== undefined && effectiveServings(row) !== priorServings;
+    if (ingredientsChanged || servingsChanged) {
+      Object.assign(row, nutritionColumns(null, undefined, row.updated_at!));
+    }
+  }
+
   const statements: D1PreparedStatement[] = [
     db
       .prepare(
         `UPDATE recipes
          SET folder_id = ?, meal_name = ?, instructions = ?,
-             image_url = ?, image_public_id = ?, updated_at = ?
+             image_url = ?, image_public_id = ?, updated_at = ?,
+             servings = ?, nutrition_json = ?, nutrition_source = ?, nutrition_updated_at = ?
          WHERE id = ? AND user_id = ?`,
       )
       .bind(
@@ -363,14 +513,18 @@ export async function updateRecipe(
         row.image_url,
         row.image_public_id,
         row.updated_at,
+        row.servings ?? null,
+        row.nutrition_json ?? null,
+        row.nutrition_source ?? null,
+        row.nutrition_updated_at ?? null,
         id,
         userId,
       ),
   ];
 
   let ingredientRows: RecipeIngredientRow[];
-  if (patch.ingredients !== undefined) {
-    ingredientRows = buildIngredientRows(id, patch.ingredients);
+  if (newIngredientRows !== null) {
+    ingredientRows = newIngredientRows;
     // DELETE + inserts in the same batch (atomic: never leaves a recipe without ingredients).
     statements.push(
       db.prepare(`DELETE FROM recipe_ingredients WHERE recipe_id = ?`).bind(id),
