@@ -13,6 +13,29 @@ export const PLAN_MEALS_MAX_ENTRIES = 28;
 const UNIT_RULE =
   'Must be one of the app units: g, kg, oz, lb, ml, l, tsp, tbsp, cup, pcs, clove, can, slice, stalk, bunch. Never invent units (no bottle, carton, loaf, pack). Liquids (milk, oil) use ml or l; bread/eggs/fruit use pcs (bread may use slice); dry goods use g or kg. Do not invent unit conversions (e.g. 包 ↔ g). The app converts tsp/tbsp/cup of common dry goods (sugar, salt, flour, rice, butter, spices) to grams, so that alone is not a shortage; for other unit mismatches ask or treat the item as missing. In recipes keep the source/user units exactly.';
 
+const SERVINGS_PROP = {
+  type: 'integer',
+  minimum: 1,
+  maximum: 100,
+  description: 'How many servings the ingredient quantities make (household size, else 2).',
+};
+/** Optional per-serving estimate. planMeals omits it on purpose (tokens): the server estimates after saving. */
+const NUTRITION_PER_SERVING_PROP = {
+  type: 'object',
+  description:
+    'Optional ESTIMATE of nutrition for ONE serving (never exact). Rounded numbers: kcal, protein_g, carbs_g, fat_g; optional fiber_g, sugar_g, sodium_mg. Omit if unsure; the server can estimate it.',
+  properties: {
+    kcal: { type: 'number' },
+    protein_g: { type: 'number' },
+    carbs_g: { type: 'number' },
+    fat_g: { type: 'number' },
+    fiber_g: { type: 'number' },
+    sugar_g: { type: 'number' },
+    sodium_mg: { type: 'number' },
+  },
+  required: ['kcal', 'protein_g', 'carbs_g', 'fat_g'],
+};
+
 export const COOKING_TOOLS: LlmToolDefinition[] = [
   {
     type: 'function',
@@ -280,6 +303,8 @@ export const COOKING_TOOLS: LlmToolDefinition[] = [
             },
           },
           folder_id: { type: 'string' },
+          servings: SERVINGS_PROP,
+          nutrition_per_serving: NUTRITION_PER_SERVING_PROP,
         },
         required: ['meal_name'],
       },
@@ -324,6 +349,8 @@ export const COOKING_TOOLS: LlmToolDefinition[] = [
             },
           },
           folder_id: { type: 'string' },
+          servings: SERVINGS_PROP,
+          nutrition_per_serving: NUTRITION_PER_SERVING_PROP,
         },
         required: ['recipe_id'],
       },
@@ -395,6 +422,7 @@ export const COOKING_TOOLS: LlmToolDefinition[] = [
                   description: 'YYYY-MM-DD',
                 },
                 recipe_id: { type: 'string' },
+                servings: SERVINGS_PROP,
                 ingredients: {
                   type: 'array',
                   description: 'Recipe ingredients of this dish (saved as a recipe).',

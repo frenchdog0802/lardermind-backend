@@ -4,7 +4,9 @@
  * default-folder system_key, plus the shared banner fixture for web / iOS.
  */
 import { describe, expect, it } from 'vitest';
-import { writeFileSync, existsSync, readFileSync } from 'node:fs';
+import { writeFileSync, existsSync, readFileSync, mkdirSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { Hono } from 'hono';
 import { createSqliteD1 } from '../test-utils/sqlite-d1';
 import { signJwt } from '../lib/jwt';
@@ -371,10 +373,10 @@ describe('replan with a one-day date shift', () => {
 });
 
 // ---------------------------------------------------------------------------------------------
-// Shared fixture for web / iOS tests: /workspace/opus-handoff/banner-fixture.json
+// Shared fixture for web / iOS tests: ./__fixtures__/banner-fixture.json (regenerate with UPDATE_BANNER_FIXTURE=1)
 // ---------------------------------------------------------------------------------------------
 
-const FIXTURE_PATH = '/workspace/opus-handoff/banner-fixture.json';
+const FIXTURE_PATH = resolve(dirname(fileURLToPath(import.meta.url)), '__fixtures__', 'banner-fixture.json');
 
 describe('banner fixture (shared with web / iOS)', () => {
   it('is generated from fixture data and matches the live response', async () => {
@@ -423,8 +425,12 @@ describe('banner fixture (shared with web / iOS)', () => {
     expect(banner.onList.map((i: any) => i.key)).toEqual(['rice']);
     expect(banner.toTaste.map((i: any) => i.key)).toEqual(['salt', 'black pepper']);
     const text = JSON.stringify(fixture, null, 2) + '\n';
-    if (!existsSync(FIXTURE_PATH) || process.env.UPDATE_BANNER_FIXTURE === '1') {
+    if (process.env.UPDATE_BANNER_FIXTURE === '1') {
+      mkdirSync(dirname(FIXTURE_PATH), { recursive: true });
       writeFileSync(FIXTURE_PATH, text);
+    }
+    if (!existsSync(FIXTURE_PATH)) {
+      throw new Error(`Banner fixture missing at ${FIXTURE_PATH}. Run with UPDATE_BANNER_FIXTURE=1 to generate it.`);
     }
     expect(JSON.parse(readFileSync(FIXTURE_PATH, 'utf8'))).toEqual(fixture);
   });

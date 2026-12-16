@@ -49,7 +49,7 @@ describe('vague amounts pass validation and stay vague', () => {
   });
   it('prompt stays in budget and has the no-narration rule', () => {
     expect(COOKING_ASSISTANT_SYSTEM_PROMPT).toContain('No narration of lookups, retries');
-    expect(COOKING_ASSISTANT_SYSTEM_PROMPT.split(/\s+/).length).toBeLessThan(1300);
+    expect(COOKING_ASSISTANT_SYSTEM_PROMPT.split(/\s+/).length).toBeLessThan(1320);
   });
 });
 

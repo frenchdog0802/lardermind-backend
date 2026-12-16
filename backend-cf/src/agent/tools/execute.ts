@@ -7,6 +7,9 @@ import {
   updatePantryItem,
   type PantryItemRow,
 } from '../../db/pantry';
+import type { Env } from '../../env';
+import { estimateAndStoreRecipeNutrition } from '../../db/recipe-nutrition';
+import { parseServings, sanitizeNutrition, type Nutrition } from '../../lib/nutrition';
 import {
   createRecipe,
   getRecipe,
@@ -275,7 +278,40 @@ async function executeAddMealPlanShortages(
 }
 
 /** Per-turn context of the chat (reply language), passed by the agent loop. */
-export type ToolExecContext = { language?: string };
+/** `env` lets recipe tools run the best-effort nutrition estimate; without it that step is skipped. */
+export type ToolExecContext = { language?: string; env?: Env };
+
+/** planMeals: at most this many just-saved recipes get a post-save estimate per call (latency/cost cap). */
+const PLAN_NUTRITION_MAX_ESTIMATES = 6;
+const PLAN_NUTRITION_CONCURRENCY = 3;
+
+/** Optional `servings` / `nutrition_per_serving` tool args (invalid values are dropped, not errors). */
+function nutritionArgs(args: Record<string, unknown>): {
+  servings?: number;
+  nutrition?: Nutrition;
+} {
+  const out: { servings?: number; nutrition?: Nutrition } = {};
+  const servings = parseServings(args.servings);
+  if (servings !== null) out.servings = servings;
+  const nutrition = sanitizeNutrition(args.nutrition_per_serving);
+  if (nutrition) out.nutrition = nutrition;
+  return out;
+}
+
+/** Best-effort LLM estimate for a saved recipe; returns the refreshed recipe or the original. */
+async function withEstimatedNutrition(
+  ctx: ToolExecContext | undefined,
+  userId: string,
+  recipe: ReturnType<typeof toRecipeDto>,
+): Promise<ReturnType<typeof toRecipeDto>> {
+  if (!ctx?.env || recipe.nutrition || recipe.ingredients.length === 0) return recipe;
+  try {
+    const out = await estimateAndStoreRecipeNutrition(ctx.env, userId, recipe.id);
+    return out.status === 'ok' ? out.recipe : recipe;
+  } catch {
+    return recipe;
+  }
+}
 
 export type ToolExecResult = {
   content: string;
@@ -932,7 +968,8 @@ async function executePlanMeals(
   const alreadyPlanned: Array<{ serving_date: string; meal_type: string; meal_name: string }> = [];
   const normName = normalizeRecipeName;
   let servings: number | null = null;
-  // Serving size is not stored in the steps; it is reported in the result instead.
+  const needsNutrition: string[] = [];
+  // Serving size is stored on the recipe (and reported in the result).
   const resolveServings = async (): Promise<number> => {
     if (servings == null) {
       try {
@@ -1043,14 +1080,16 @@ async function executePlanMeals(
             : [];
         // Never store "Serves N." as a step (createRecipe also strips it); the plan's
         // quantities are for `servings` people, reported in the result.
-        await resolveServings();
+        const planServings = await resolveServings();
         const recipe = await createRecipe(db, userId, {
           meal_name: mealName,
           instructions: stepList,
           ingredients: ingredientInputsFromArgs(obj),
+          servings: nutritionArgs(obj).servings ?? planServings,
         });
         recipeId = recipe.id;
         createdRecipeIds.add(recipe.id);
+        if (recipe.ingredients.length > 0) needsNutrition.push(recipe.id);
         recipesCache.rows?.push({
           id: recipe.id,
           user_id: userId,
@@ -1106,6 +1145,19 @@ async function executePlanMeals(
         index: i,
         error: e instanceof Error ? e.message : 'Failed to create meal plan',
       });
+    }
+  }
+
+  // Post-save nutrition estimates for the recipes this call created (separate small calls instead
+  // of inlining figures in the big planMeals arguments). Best-effort, capped, never blocks the plan.
+  if (ctx?.env && needsNutrition.length > 0) {
+    const batch = needsNutrition.slice(0, PLAN_NUTRITION_MAX_ESTIMATES);
+    for (let i = 0; i < batch.length; i += PLAN_NUTRITION_CONCURRENCY) {
+      await Promise.all(
+        batch.slice(i, i + PLAN_NUTRITION_CONCURRENCY).map((rid) =>
+          estimateAndStoreRecipeNutrition(ctx.env!, userId, rid).catch(() => undefined),
+        ),
+      );
     }
   }
 
@@ -1482,15 +1534,22 @@ async function executeToolRaw(
       const rawSteps = Array.isArray(args.instructions)
         ? (args.instructions as unknown[]).map((s) => String(s))
         : asString(args.instructions);
-      const servings = servesFromLines(
-        Array.isArray(rawSteps) ? rawSteps : rawSteps.split('\n').map((s) => s.trim()).filter(Boolean),
-      );
-      const recipe = await createRecipe(db, userId, {
+      const nut = nutritionArgs(args);
+      const servings =
+        nut.servings ??
+        servesFromLines(
+          Array.isArray(rawSteps) ? rawSteps : rawSteps.split('\n').map((s) => s.trim()).filter(Boolean),
+        );
+      const created = await createRecipe(db, userId, {
         meal_name: mealName,
         folder_id: asString(args.folder_id).trim() || undefined,
         instructions: rawSteps,
         ingredients: ingredientInputsFromArgs(args),
+        ...(servings != null ? { servings } : {}),
+        ...(nut.nutrition ? { nutrition: nut.nutrition, nutrition_source: 'llm' as const } : {}),
       });
+      // No inline figures from the model: estimate server-side (free tier too; best-effort).
+      const recipe = await withEstimatedNutrition(ctx, userId, created);
       const cardType = TOOL_CARD_TYPES.createRecipe!;
       return {
         content: JSON.stringify({ recipe, ...(servings != null ? { servings } : {}) }),
@@ -1522,10 +1581,21 @@ async function executeToolRaw(
           await listRecipeIngredientRows(db, recipeId),
         );
       }
-      const recipe = await updateRecipe(db, userId, recipeId, patch);
-      if (!recipe) {
+      const nut = nutritionArgs(args);
+      if (nut.servings !== undefined) patch.servings = nut.servings;
+      if (nut.nutrition) {
+        patch.nutrition = nut.nutrition;
+        patch.nutrition_source = 'llm';
+      }
+      const updated = await updateRecipe(db, userId, recipeId, patch);
+      if (!updated) {
         return { content: JSON.stringify({ error: 'Recipe not found' }) };
       }
+      // Editing ingredients/servings clears a stale estimate; recompute it here (best-effort).
+      const recipe =
+        patch.ingredients !== undefined || patch.servings !== undefined
+          ? await withEstimatedNutrition(ctx, userId, updated)
+          : updated;
       const cardType = TOOL_CARD_TYPES.updateRecipe!;
       return {
         content: JSON.stringify({ recipe }),

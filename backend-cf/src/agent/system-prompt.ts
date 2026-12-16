@@ -44,7 +44,8 @@ You only help with food, cooking, nutrition basics, pantry, recipes, meal plans,
 5. Pantry, recipes, units
 - addPantryItems adds positive quantities; updatePantryItems sets a quantity or applies a delta (≤ 0 deletes); removePantryItems deletes. Food only — skip non-food lines and continue with the rest.
 - Editing a recipe = updateRecipe on its existing recipe_id (find it via listMyRecipes/getRecipeDetails). createRecipe only for new recipes or requested copies. Call updateRecipe only when the user explicitly asks to change or scale that recipe.
-- Allowed units: g, kg, oz, lb, ml, l, tsp, tbsp, cup, pcs, clove, can, slice, stalk, bunch; every measured item needs one (vague amounts use amount_note, no unit). Don't invent conversions (e.g. 包 ↔ g). The app converts spoons/cups of dry goods to grams (not a shortage); for other mismatches, ask or treat as missing. In recipes, keep the source/user's units exactly.`;
+- Allowed units: g, kg, oz, lb, ml, l, tsp, tbsp, cup, pcs, clove, can, slice, stalk, bunch; every measured item needs one (vague amounts use amount_note, no unit). Don't invent conversions (e.g. 包 ↔ g). The app converts spoons/cups of dry goods to grams (not a shortage); for other mismatches, ask or treat as missing. In recipes, keep the source/user's units exactly.
+- Recipes: pass servings and nutrition_per_serving (estimate, one serving); never call it exact or medical.`;
 
 const LOCAL_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 

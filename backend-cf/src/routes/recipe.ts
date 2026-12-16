@@ -17,6 +17,16 @@ import {
   type RecipePatch,
 } from '../db/recipe';
 import { parsePage } from '../db/sql-utils';
+import { resolveEntitlement } from '../db/subscriptions';
+import { findUserById } from '../db/users';
+import { estimateAndStoreRecipeNutrition } from '../db/recipe-nutrition';
+import {
+  AuthRateLimitError,
+  NUTRITION_LIMITS_PER_USER,
+  assertAuthAllowed,
+} from '../db/auth-rate-limit';
+import { ErrorCodes } from '../lib/error-codes';
+import { parseServings, parseUserNutrition } from '../lib/nutrition';
 
 export const recipeRoutes = new Hono<{
   Bindings: Env;
@@ -84,6 +94,36 @@ function parseImage(
   return out;
 }
 
+type NutritionFields = Pick<RecipeInput, 'servings' | 'nutrition' | 'nutrition_source'>;
+
+/** servings / nutrition from a body; undefined = absent, null = explicit clear (PUT only). */
+function parseNutritionFields(
+  root: LooseRecord,
+  allowClear: boolean,
+): { ok: true; value: NutritionFields } | { ok: false; message: string } {
+  const value: NutritionFields = {};
+  if (root.servings !== undefined) {
+    if (root.servings === null && allowClear) {
+      value.servings = null;
+    } else {
+      const n = parseServings(root.servings);
+      if (n === null) return { ok: false, message: 'servings must be a whole number from 1 to 100' };
+      value.servings = n;
+    }
+  }
+  if (root.nutrition !== undefined) {
+    if (root.nutrition === null) {
+      if (allowClear) value.nutrition = null;
+    } else {
+      const parsed = parseUserNutrition(root.nutrition);
+      if (!parsed.ok) return { ok: false, message: parsed.message };
+      value.nutrition = parsed.value;
+      value.nutrition_source = 'user';
+    }
+  }
+  return { ok: true, value };
+}
+
 function parseCreateInput(
   body: unknown,
 ): { ok: true; value: RecipeInput } | { ok: false; message: string } {
@@ -106,6 +146,10 @@ function parseCreateInput(
   if (typeof root.folder_id === 'string' && root.folder_id.trim()) {
     value.folder_id = root.folder_id.trim();
   }
+
+  const extra = parseNutritionFields(root, false);
+  if (!extra.ok) return { ok: false, message: extra.message };
+  Object.assign(value, extra.value);
 
   const image = parseImage(root);
   if (image.image_url) value.image_url = image.image_url;
@@ -140,6 +184,10 @@ function parsePatchInput(
   if (root.ingredients !== undefined) {
     patch.ingredients = parseIngredients(root.ingredients);
   }
+
+  const extra = parseNutritionFields(root, true);
+  if (!extra.ok) return { ok: false, message: extra.message };
+  Object.assign(patch, extra.value);
 
   const image = parseImage(root);
   if (image.image_url !== undefined) patch.image_url = image.image_url;
@@ -218,4 +266,100 @@ recipeRoutes.delete('/api/recipe/:id', async (c) => {
   const deleted = await deleteRecipe(c.env.DB, userId, c.req.param('id'));
   if (!deleted) return c.json(fail('Not found'), 404);
   return c.json(ok(null));
+});
+
+/**
+ * Estimate / refresh the per-serving nutrition of a saved recipe (Pro only).
+ * Body (optional): { servings?: 1..100 }. Does not touch the AI message quota; it has its own
+ * hourly per-user rate limit.
+ */
+recipeRoutes.post('/api/recipe/:id/nutrition', async (c) => {
+  const userId = c.get('userId');
+  if (c.get('isGuest')) {
+    return c.json(
+      fail('Sign up to save your kitchen and use this feature', ErrorCodes.SIGNUP_REQUIRED),
+      403,
+    );
+  }
+
+  let servings: number | undefined;
+  const text = await c.req.text();
+  if (text.trim()) {
+    let body: unknown;
+    try {
+      body = JSON.parse(text);
+    } catch {
+      return c.json(fail('Invalid JSON', ErrorCodes.VALIDATION_ERROR), 400);
+    }
+    const root = asRecord(body);
+    if (!root) return c.json(fail('Invalid body', ErrorCodes.VALIDATION_ERROR), 400);
+    if (root.servings !== undefined && root.servings !== null) {
+      const n = parseServings(root.servings);
+      if (n === null) {
+        return c.json(
+          fail('servings must be a whole number from 1 to 100', ErrorCodes.VALIDATION_ERROR),
+          400,
+        );
+      }
+      servings = n;
+    }
+  }
+
+  const user = await findUserById(c.env.DB, userId);
+  if (!user) return c.json(fail('User not found', ErrorCodes.UNAUTHORIZED), 401);
+  const entitlement = await resolveEntitlement(c.env.DB, userId, user.role);
+  if (!entitlement.isPro) {
+    return c.json(
+      fail(
+        'Nutrition estimates are a Pro feature. Upgrade to estimate or refresh.',
+        ErrorCodes.PRO_REQUIRED,
+      ),
+      403,
+    );
+  }
+
+  const existing = await getRecipeDto(c.env.DB, userId, c.req.param('id'));
+  if (!existing) return c.json(fail('Not found', ErrorCodes.NOT_FOUND), 404);
+
+  try {
+    await assertAuthAllowed(
+      c.env.DB,
+      `nutrition:user:${userId}`,
+      NUTRITION_LIMITS_PER_USER.perWindow,
+      NUTRITION_LIMITS_PER_USER.windowSeconds,
+    );
+  } catch (error) {
+    if (error instanceof AuthRateLimitError) {
+      c.header('Retry-After', String(error.retryAfterSeconds));
+      return c.json(
+        fail('Too many nutrition estimates. Try again later.', ErrorCodes.RATE_LIMITED),
+        429,
+      );
+    }
+    throw error;
+  }
+
+  const outcome = await estimateAndStoreRecipeNutrition(c.env, userId, existing.id, { servings });
+  switch (outcome.status) {
+    case 'ok':
+      return c.json(ok(outcome.recipe, 'Nutrition estimated'));
+    case 'no_ingredients':
+      return c.json(
+        fail(
+          'Add ingredients to the recipe before estimating nutrition',
+          ErrorCodes.VALIDATION_ERROR,
+        ),
+        400,
+      );
+    case 'not_found':
+      return c.json(fail('Not found', ErrorCodes.NOT_FOUND), 404);
+    default:
+      return c.json(
+        fail(
+          'Could not estimate nutrition right now. Try again.',
+          ErrorCodes.NUTRITION_ESTIMATE_FAILED,
+        ),
+        502,
+      );
+  }
 });

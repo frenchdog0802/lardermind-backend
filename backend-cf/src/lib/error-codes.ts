@@ -20,6 +20,9 @@ export const ErrorCodes = {
   SIGNUP_REQUIRED: 'signup_required',
   GUEST_CHAT_RATE_LIMITED: 'guest_chat_rate_limited',
   RESET_TOKEN_INVALID: 'reset_token_invalid',
+  /** Feature needs a Pro subscription: clients show an upgrade prompt. */
+  PRO_REQUIRED: 'pro_required',
+  NUTRITION_ESTIMATE_FAILED: 'nutrition_estimate_failed',
 } as const;
 
 export type ErrorCode = (typeof ErrorCodes)[keyof typeof ErrorCodes];

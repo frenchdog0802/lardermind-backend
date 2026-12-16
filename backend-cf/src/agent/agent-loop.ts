@@ -147,7 +147,7 @@ export type ExecuteToolFn = (
   userId: string,
   name: string,
   args: Record<string, unknown>,
-  ctx?: { language?: ChatLanguage },
+  ctx?: { language?: ChatLanguage; env?: Env },
 ) => Promise<ToolExecResult>;
 
 type AgentDeps = {
@@ -204,8 +204,8 @@ function pendingToMessages(
   });
 }
 
-function bindLanguage(execute: ExecuteToolFn, language: ChatLanguage): ExecuteToolFn {
-  return (db, userId, name, args, ctx) => execute(db, userId, name, args, { language, ...ctx });
+function bindLanguage(execute: ExecuteToolFn, language: ChatLanguage, env?: Env): ExecuteToolFn {
+  return (db, userId, name, args, ctx) => execute(db, userId, name, args, { language, env, ...ctx });
 }
 
 async function appendToolResults(
@@ -542,7 +542,7 @@ async function runToolLoopInner(
         }),
       };
     }
-    return execute(database, uid, name, args, { language });
+    return execute(database, uid, name, args, { language, env });
   };
 
   // Challenge turn: re-read the data ourselves before the model answers (see challenge.ts).
@@ -796,7 +796,7 @@ async function continueAfterApproval(
         }),
       };
     }
-    return execute(database, uid, name, args, { language });
+    return execute(database, uid, name, args, { language, env });
   };
 
   messages.push({ role: 'user', content: CONTINUE_AFTER_APPROVAL_NUDGE });
@@ -1494,7 +1494,7 @@ export async function resumeAgentTurn(
         messages,
         toolCalls,
         cardEvents,
-        { execute: bindLanguage(execute, pendingLanguage(pending, input.language)) },
+        { execute: bindLanguage(execute, pendingLanguage(pending, input.language), env) },
       );
     } else {
       toolResults = await appendToolResults(
@@ -1503,7 +1503,7 @@ export async function resumeAgentTurn(
         messages,
         toolCalls,
         cardEvents,
-        { skipMutating: true, execute: bindLanguage(execute, pendingLanguage(pending, input.language)) },
+        { skipMutating: true, execute: bindLanguage(execute, pendingLanguage(pending, input.language), env) },
       );
       messages.push({
         role: 'user',
