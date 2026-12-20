@@ -241,7 +241,7 @@ export async function generateOrGetRecipePhoto(args: GenerateArgs): Promise<Reci
     );
     const result = await (env.AI as unknown as {
       run: (model: string, input: unknown) => Promise<unknown>;
-    }).run(RECIPE_PHOTO_MODEL, { prompt, num_steps: 4 });
+    }).run(RECIPE_PHOTO_MODEL, { prompt, steps: 4 });
     const bytes = await extractImageBytes(result);
     const { contentType, ext } = detectImageType(bytes);
     // Force = recipe-specific key so shared dish cache (and immutable browser caches) stay valid.

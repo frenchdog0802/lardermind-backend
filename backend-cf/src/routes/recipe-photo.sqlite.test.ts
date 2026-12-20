@@ -51,7 +51,7 @@ function setup(vars: Partial<Env> = {}) {
     `INSERT INTO subscriptions (user_id, stripe_customer_id, status, created_at, updated_at) VALUES ('${PRO}', 'cus_x', 'active', 1, 1)`,
   );
   const r2 = fakeR2();
-  const ai = { calls: 0, fail: false, prompts: [] as string[] };
+  const ai = { calls: 0, fail: false, prompts: [] as string[], inputs: [] as Record<string, unknown>[] };
   const env = {
     DB: h.db,
     JWT_SECRET,
@@ -59,6 +59,7 @@ function setup(vars: Partial<Env> = {}) {
     AI: {
       run: async (_m: string, input: { prompt: string }) => {
         ai.calls += 1;
+        ai.inputs.push(input as unknown as Record<string, unknown>);
         ai.prompts.push(input.prompt);
         if (ai.fail) throw new Error('boom');
         return { image: b64(JPEG) };
@@ -139,6 +140,9 @@ describe('POST /api/recipe/:id/photo', () => {
     expect(t.r2.store.get(key)?.contentType).toBe('image/jpeg');
     expect(t.ai.calls).toBe(1);
     expect(t.ai.prompts[0]).toContain('Egg, Tomato');
+    // flux-1-schnell schema: `steps` (num_steps is rejected with AiError 5006)
+    expect(t.ai.inputs[0]).toMatchObject({ steps: 4 });
+    expect(t.ai.inputs[0]).not.toHaveProperty('num_steps');
     expect(t.usage()).toEqual([{ scope: 'global', count: 1 }, { scope: `user:${FREE}`, count: 1 }]);
     // repeat: recipe already has an image -> no AI, no quota
     const again = await t.api(FREE, 'POST', `/api/recipe/${r.id}/photo`);
