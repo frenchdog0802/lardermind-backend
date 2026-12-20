@@ -36,14 +36,74 @@ export async function normalizeDishKey(mealName: string): Promise<DishKey> {
   return { hash, objectName, key: `${RECIPE_PHOTO_PREFIX}/${objectName}` };
 }
 
-export function buildFoodPhotoPrompt(mealName: string, ingredients: string[] = []): string {
-  const names = ingredients
+export const DISH_TRANSLATE_MODEL = '@cf/meta/llama-3.2-1b-instruct';
+
+const NON_ASCII = /[^\x00-\x7F]/;
+
+function topIngredients(ingredients: string[]): string[] {
+  return ingredients
     .map((n) => n.trim())
     .filter(Boolean)
     .slice(0, 4);
+}
+
+function extractLlmText(result: unknown): string {
+  if (typeof result === 'string') return result.trim();
+  if (!result || typeof result !== 'object') return '';
+  const r = result as { response?: unknown; choices?: { message?: { content?: unknown } }[] };
+  const text = typeof r.response === 'string' ? r.response : r.choices?.[0]?.message?.content;
+  return typeof text === 'string' ? text.trim().replace(/^["'`]+|["'`]+$/g, '').trim() : '';
+}
+
+/**
+ * flux-1-schnell only understands English well. For non-ASCII dish names/ingredients, ask a small
+ * LLM for a short English visual description. Returns null when no translation is needed or when
+ * anything fails/is empty, so callers fall back to the original name + ingredients (never throws).
+ */
+export async function translateDishForImagePrompt(
+  env: Pick<Env, 'AI'>,
+  mealName: string,
+  ingredients: string[] = [],
+): Promise<string | null> {
+  const names = topIngredients(ingredients);
+  if (!NON_ASCII.test(mealName) && !names.some((n) => NON_ASCII.test(n))) return null;
+  try {
+    const result = await (env.AI as unknown as {
+      run: (model: string, input: unknown) => Promise<unknown>;
+    }).run(DISH_TRANSLATE_MODEL as any, {
+      messages: [
+        {
+          role: 'system',
+          content:
+            'Translate the dish name and ingredients into a short, vivid English food-photography description (max 25 words) describing the exact colors, textures, and visible ingredients of the finished cooked dish. Output ONLY the English description, no quotes or extra text.',
+        },
+        {
+          role: 'user',
+          content: `Dish: ${mealName.trim()}${names.length ? `\nIngredients: ${names.join(', ')}` : ''}`,
+        },
+      ],
+      max_tokens: 60,
+    });
+    return extractLlmText(result) || null;
+  } catch (error) {
+    console.error('dish translation for image prompt failed', error);
+    return null;
+  }
+}
+
+/** `visualDescription` (English, from translateDishForImagePrompt) replaces the raw name/ingredients. */
+export function buildFoodPhotoPrompt(
+  mealName: string,
+  ingredients: string[] = [],
+  visualDescription?: string | null,
+): string {
+  const names = topIngredients(ingredients);
   const withIngredients = names.length ? `, made with ${names.join(', ')}` : '';
+  const subject = visualDescription?.trim()
+    ? visualDescription.trim().replace(/[.\s]+$/, '')
+    : `"${mealName.trim()}"${withIngredients}`;
   return (
-    `Appetizing editorial food photography of "${mealName.trim()}"${withIngredients}. ` +
+    `Appetizing editorial food photography of ${subject}. ` +
     'Homemade freshly cooked dish served on a ceramic plate on a warm wooden table, ' +
     'natural daylight, shallow depth of field, realistic textures, steam rising, ' +
     'top-down three-quarter angle, crisp focus. ' +
@@ -235,10 +295,9 @@ export async function generateOrGetRecipePhoto(args: GenerateArgs): Promise<Reci
 
   let key = dish.key;
   try {
-    const prompt = buildFoodPhotoPrompt(
-      recipe.meal_name,
-      recipe.ingredients.map((i) => i.name),
-    );
+    const ingredientNames = recipe.ingredients.map((i) => i.name);
+    const visual = await translateDishForImagePrompt(env, recipe.meal_name, ingredientNames);
+    const prompt = buildFoodPhotoPrompt(recipe.meal_name, ingredientNames, visual);
     const result = await (env.AI as unknown as {
       run: (model: string, input: unknown) => Promise<unknown>;
     }).run(RECIPE_PHOTO_MODEL, { prompt, steps: 4 });

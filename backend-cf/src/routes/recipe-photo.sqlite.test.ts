@@ -51,13 +51,28 @@ function setup(vars: Partial<Env> = {}) {
     `INSERT INTO subscriptions (user_id, stripe_customer_id, status, created_at, updated_at) VALUES ('${PRO}', 'cus_x', 'active', 1, 1)`,
   );
   const r2 = fakeR2();
-  const ai = { calls: 0, fail: false, prompts: [] as string[], inputs: [] as Record<string, unknown>[] };
+  const ai = {
+    calls: 0,
+    fail: false,
+    prompts: [] as string[],
+    inputs: [] as Record<string, unknown>[],
+    llmCalls: 0,
+    llmInputs: [] as any[],
+    llmFail: false,
+    llmResponse: { response: 'Stir-fried red tomato wedges with fluffy yellow scrambled eggs' } as unknown,
+  };
   const env = {
     DB: h.db,
     JWT_SECRET,
     R2: r2,
     AI: {
-      run: async (_m: string, input: { prompt: string }) => {
+      run: async (m: string, input: { prompt: string }) => {
+        if (m === '@cf/meta/llama-3.2-1b-instruct') {
+          ai.llmCalls += 1;
+          ai.llmInputs.push(input);
+          if (ai.llmFail) throw new Error('llm boom');
+          return ai.llmResponse;
+        }
         ai.calls += 1;
         ai.inputs.push(input as unknown as Record<string, unknown>);
         ai.prompts.push(input.prompt);
@@ -218,6 +233,63 @@ describe('POST /api/recipe/:id/photo', () => {
     expect(out.status).toBe(502);
     expect(t.usage().every((u) => u.count === 0)).toBe(true);
     expect(t.r2.store.size).toBe(0);
+  });
+});
+
+describe('non-English dish translation for the image prompt', () => {
+  const mkZh = (userId: string) =>
+    createRecipe(t.db, userId, {
+      meal_name: '番茄炒蛋',
+      instructions: ['cook'],
+      ingredients: [
+        { name: '番茄', quantity: 2, unit: 'pcs' },
+        { name: '蛋', quantity: 2, unit: 'pcs' },
+      ],
+    });
+
+  it('non-ASCII name: llama translates and the English description reaches flux', async () => {
+    const r = await mkZh(FREE);
+    const out = await t.api(FREE, 'POST', `/api/recipe/${r.id}/photo`);
+    expect(out.status).toBe(200);
+    expect(t.ai.llmCalls).toBe(1);
+    expect(t.ai.llmInputs[0].max_tokens).toBe(60);
+    expect(t.ai.llmInputs[0].messages[1].content).toContain('番茄炒蛋');
+    expect(t.ai.calls).toBe(1);
+    expect(t.ai.prompts[0]).toContain('fluffy yellow scrambled eggs');
+    expect(t.ai.prompts[0]).not.toContain('番茄炒蛋');
+  });
+
+  it('accepts the choices[0].message.content response shape', async () => {
+    t.ai.llmResponse = { choices: [{ message: { content: ' "Glossy tomato and egg stir-fry" ' } }] };
+    const r = await mkZh(FREE);
+    await t.api(FREE, 'POST', `/api/recipe/${r.id}/photo`);
+    expect(t.ai.prompts[0]).toContain('Glossy tomato and egg stir-fry');
+  });
+
+  it('ASCII dish name skips the translation call', async () => {
+    const r = await t.mk(FREE, 'Tomato Egg');
+    const out = await t.api(FREE, 'POST', `/api/recipe/${r.id}/photo`);
+    expect(out.status).toBe(200);
+    expect(t.ai.llmCalls).toBe(0);
+    expect(t.ai.prompts[0]).toContain('Tomato Egg');
+  });
+
+  it('translation throws: photo still succeeds with the fallback prompt', async () => {
+    t.ai.llmFail = true;
+    const r = await mkZh(FREE);
+    const out = await t.api(FREE, 'POST', `/api/recipe/${r.id}/photo`);
+    expect(out.status).toBe(200);
+    expect(t.ai.llmCalls).toBe(1);
+    expect(t.ai.prompts[0]).toContain('番茄炒蛋');
+    expect(t.ai.prompts[0]).toContain('番茄, 蛋');
+  });
+
+  it('empty translation falls back to the original name', async () => {
+    t.ai.llmResponse = { response: '   ' };
+    const r = await mkZh(FREE);
+    const out = await t.api(FREE, 'POST', `/api/recipe/${r.id}/photo`);
+    expect(out.status).toBe(200);
+    expect(t.ai.prompts[0]).toContain('番茄炒蛋');
   });
 });
 
