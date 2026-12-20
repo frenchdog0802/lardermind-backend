@@ -26,6 +26,10 @@ import {
   assertAuthAllowed,
 } from '../db/auth-rate-limit';
 import { ErrorCodes } from '../lib/error-codes';
+import {
+  autoAttachRecipePhoto,
+  generateOrGetRecipePhoto,
+} from '../lib/recipe-photo';
 import { parseServings, parseUserNutrition } from '../lib/nutrition';
 
 export const recipeRoutes = new Hono<{
@@ -229,8 +233,70 @@ recipeRoutes.post('/api/recipe', async (c) => {
   const parsed = parseCreateInput(body);
   if (!parsed.ok) return c.json(fail(parsed.message), 400);
 
-  const dto = await createRecipe(c.env.DB, userId, parsed.value);
+  const created = await createRecipe(c.env.DB, userId, parsed.value);
+  // Best-effort: attach a cached dish photo now, else generate in the background. Never fails creation.
+  let waitUntil: ((p: Promise<unknown>) => void) | undefined;
+  try {
+    const ctx = c.executionCtx;
+    waitUntil = (p) => ctx.waitUntil(p);
+  } catch {
+    // No execution context (tests / non-Workers runtime).
+  }
+  const dto = await autoAttachRecipePhoto({
+    env: c.env,
+    db: c.env.DB,
+    userId,
+    recipe: created,
+    requestOrigin: new URL(c.req.url).origin,
+    waitUntil,
+  });
   return c.json(ok(dto), 201);
+});
+
+/** Generate (or fetch the cached) photo for a saved recipe. Body (optional): { force?: boolean }. */
+recipeRoutes.post('/api/recipe/:id/photo', async (c) => {
+  const userId = c.get('userId');
+  let force = false;
+  const text = await c.req.text();
+  if (text.trim()) {
+    let body: unknown;
+    try {
+      body = JSON.parse(text);
+    } catch {
+      return c.json(fail('Invalid JSON', ErrorCodes.VALIDATION_ERROR), 400);
+    }
+    const root = asRecord(body);
+    if (!root) return c.json(fail('Invalid body', ErrorCodes.VALIDATION_ERROR), 400);
+    force = root.force === true;
+  }
+
+  const user = await findUserById(c.env.DB, userId);
+  if (!user) return c.json(fail('User not found', ErrorCodes.UNAUTHORIZED), 401);
+  const recipe = await getRecipeDto(c.env.DB, userId, c.req.param('id'));
+  if (!recipe) return c.json(fail('Not found', ErrorCodes.NOT_FOUND), 404);
+  const entitlement = await resolveEntitlement(c.env.DB, userId, user.role);
+
+  const result = await generateOrGetRecipePhoto({
+    env: c.env,
+    db: c.env.DB,
+    userId,
+    recipe,
+    isPro: entitlement.isPro,
+    force,
+    requestOrigin: new URL(c.req.url).origin,
+  });
+  if (!result.ok) return c.json(fail(result.message, result.code), result.status);
+  return c.json(
+    ok(
+      {
+        recipe: result.recipe,
+        image: result.image,
+        cached: result.cached,
+        generated: result.generated,
+      },
+      result.generated ? 'Recipe photo generated' : 'Recipe photo ready',
+    ),
+  );
 });
 
 recipeRoutes.get('/api/recipe/:id', async (c) => {

@@ -2,23 +2,16 @@ import { Hono } from 'hono';
 import type { Env } from '../env';
 import {
   isValidMediaPath,
+  isValidRecipePhotoName,
   MEDIA_CACHE_CONTROL,
 } from '../lib/media';
 
 export const mediaRoutes = new Hono<{ Bindings: Env }>();
 
-mediaRoutes.get('/api/media/:userId/:objectName', async (c) => {
-  const userId = c.req.param('userId');
-  const objectName = c.req.param('objectName');
-
-  if (!isValidMediaPath(userId, objectName)) {
-    return c.body(null, 404);
-  }
-
-  const key = `${userId}/${objectName}`;
+async function serveObject(c: { env: Env }, key: string): Promise<Response> {
   const object = await c.env.R2.get(key);
   if (!object) {
-    return c.body(null, 404);
+    return new Response(null, { status: 404 });
   }
 
   const headers = new Headers();
@@ -30,4 +23,22 @@ mediaRoutes.get('/api/media/:userId/:objectName', async (c) => {
   }
 
   return new Response(object.body, { status: 200, headers });
+}
+
+// Shared (cross-user) AI recipe photos. Registered before the `:userId/:objectName` route.
+mediaRoutes.get('/api/media/recipe-photos/:objectName', async (c) => {
+  const objectName = c.req.param('objectName');
+  if (!isValidRecipePhotoName(objectName)) return c.body(null, 404);
+  return serveObject(c, `recipe-photos/${objectName}`);
+});
+
+mediaRoutes.get('/api/media/:userId/:objectName', async (c) => {
+  const userId = c.req.param('userId');
+  const objectName = c.req.param('objectName');
+
+  if (!isValidMediaPath(userId, objectName)) {
+    return c.body(null, 404);
+  }
+
+  return serveObject(c, `${userId}/${objectName}`);
 });

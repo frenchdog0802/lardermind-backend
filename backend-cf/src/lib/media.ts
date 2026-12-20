@@ -61,3 +61,9 @@ export function mediaUrl(origin: string, publicId: string): string {
 
 export const MEDIA_CACHE_CONTROL =
   'public, max-age=31536000, immutable';
+
+const RECIPE_PHOTO_NAME_RE = /^[a-z0-9_-]{8,64}\.(jpg|jpeg|png|webp)$/i;
+
+export function isValidRecipePhotoName(objectName: string): boolean {
+  return RECIPE_PHOTO_NAME_RE.test(objectName);
+}

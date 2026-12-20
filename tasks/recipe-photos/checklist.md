@@ -1,0 +1,7 @@
+- [x] Migration 0020
+- [x] Photo service
+- [x] Media route
+- [x] POST /api/recipe/:id/photo
+- [x] Auto-attach (REST + agent)
+- [x] MealPlanDto.recipe_image_url
+- [x] Tests, typecheck green
