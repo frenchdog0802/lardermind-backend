@@ -9,6 +9,7 @@ import {
 } from '../../db/pantry';
 import type { Env } from '../../env';
 import { estimateAndStoreRecipeNutrition } from '../../db/recipe-nutrition';
+import { autoAttachRecipePhoto } from '../../lib/recipe-photo';
 import { parseServings, sanitizeNutrition, type Nutrition } from '../../lib/nutrition';
 import {
   createRecipe,
@@ -279,7 +280,12 @@ async function executeAddMealPlanShortages(
 
 /** Per-turn context of the chat (reply language), passed by the agent loop. */
 /** `env` lets recipe tools run the best-effort nutrition estimate; without it that step is skipped. */
-export type ToolExecContext = { language?: string; env?: Env };
+export type ToolExecContext = {
+  language?: string;
+  env?: Env;
+  /** Optional Workers `ctx.waitUntil` for best-effort background work (recipe photos). */
+  waitUntil?: (promise: Promise<unknown>) => void;
+};
 
 /** planMeals: at most this many just-saved recipes get a post-save estimate per call (latency/cost cap). */
 const PLAN_NUTRITION_MAX_ESTIMATES = 6;
@@ -1549,7 +1555,17 @@ async function executeToolRaw(
         ...(nut.nutrition ? { nutrition: nut.nutrition, nutrition_source: 'llm' as const } : {}),
       });
       // No inline figures from the model: estimate server-side (free tier too; best-effort).
-      const recipe = await withEstimatedNutrition(ctx, userId, created);
+      const estimated = await withEstimatedNutrition(ctx, userId, created);
+      // Best-effort photo: attach the cached dish photo, else generate in the background.
+      const recipe = ctx?.env
+        ? await autoAttachRecipePhoto({
+            env: ctx.env,
+            db,
+            userId,
+            recipe: estimated,
+            waitUntil: ctx.waitUntil,
+          })
+        : estimated;
       const cardType = TOOL_CARD_TYPES.createRecipe!;
       return {
         content: JSON.stringify({ recipe, ...(servings != null ? { servings } : {}) }),

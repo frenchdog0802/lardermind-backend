@@ -64,4 +64,8 @@ export type Env = {
   RESEND_API_KEY?: string;
   /** Verified sender, e.g. `LarderMind <no-reply@lardermind.com>`. Mail no-ops when unset. */
   MAIL_FROM?: string;
+  /** Global daily cap on Workers AI recipe-photo generations (default 150). */
+  RECIPE_PHOTO_DAILY_LIMIT?: string;
+  /** Public API origin (no trailing slash) used for recipe-photo URLs outside a request (agent tools). */
+  API_ORIGIN?: string;
 };

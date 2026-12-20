@@ -33,6 +33,8 @@ export type MealPlanRow = {
   status: string;
   created_at: number | null;
   updated_at: number | null;
+  /** Joined from recipes.image_url (list/get queries only). */
+  recipe_image_url?: string | null;
 };
 
 export type MealPlanDto = {
@@ -43,6 +45,8 @@ export type MealPlanDto = {
   meal_name: string;
   image?: string | null;
   status?: string;
+  /** Photo of the linked recipe (null when none) for calendar thumbnails. */
+  recipe_image_url: string | null;
 };
 
 export type MealPlanInput = {
@@ -1069,6 +1073,7 @@ export function toMealPlanDto(row: MealPlanRow): MealPlanDto {
     meal_name: row.meal_name,
     image: row.image,
     status: row.status,
+    recipe_image_url: row.recipe_image_url ?? null,
   };
 }
 
@@ -1079,26 +1084,28 @@ export async function listMealPlans(
   /** Optional inclusive serving_date range, applied in SQL (uses idx_meal_plans_user_date). */
   range?: { from?: string; to?: string },
 ): Promise<MealPlanRow[]> {
-  const where = ['user_id = ?'];
+  const where = ['mp.user_id = ?'];
   const binds: unknown[] = [userId];
   const q = query?.trim();
   if (q) {
-    where.push('INSTR(LOWER(meal_name), LOWER(?)) > 0');
+    where.push('INSTR(LOWER(mp.meal_name), LOWER(?)) > 0');
     binds.push(q);
   }
   if (range?.from) {
-    where.push('serving_date >= ?');
+    where.push('mp.serving_date >= ?');
     binds.push(range.from);
   }
   if (range?.to) {
-    where.push('serving_date <= ?');
+    where.push('mp.serving_date <= ?');
     binds.push(range.to);
   }
   const result = await db
     .prepare(
-      `SELECT * FROM meal_plans
+      `SELECT mp.*, r.image_url AS recipe_image_url
+       FROM meal_plans mp
+       LEFT JOIN recipes r ON mp.recipe_id = r.id AND r.user_id = mp.user_id
        WHERE ${where.join(' AND ')}
-       ORDER BY serving_date ASC, created_at ASC, id ASC`,
+       ORDER BY mp.serving_date ASC, mp.created_at ASC, mp.id ASC`,
     )
     .bind(...binds)
     .all<MealPlanRow>();
@@ -1126,7 +1133,12 @@ export async function getMealPlan(
   id: string,
 ): Promise<MealPlanRow | null> {
   return db
-    .prepare(`SELECT * FROM meal_plans WHERE id = ? AND user_id = ? LIMIT 1`)
+    .prepare(
+      `SELECT mp.*, r.image_url AS recipe_image_url
+       FROM meal_plans mp
+       LEFT JOIN recipes r ON mp.recipe_id = r.id AND r.user_id = mp.user_id
+       WHERE mp.id = ? AND mp.user_id = ? LIMIT 1`,
+    )
     .bind(id, userId)
     .first<MealPlanRow>();
 }

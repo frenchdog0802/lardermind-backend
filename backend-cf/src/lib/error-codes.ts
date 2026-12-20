@@ -23,6 +23,8 @@ export const ErrorCodes = {
   /** Feature needs a Pro subscription: clients show an upgrade prompt. */
   PRO_REQUIRED: 'pro_required',
   NUTRITION_ESTIMATE_FAILED: 'nutrition_estimate_failed',
+  RECIPE_PHOTO_QUOTA_EXCEEDED: 'RECIPE_PHOTO_QUOTA_EXCEEDED',
+  RECIPE_PHOTO_FAILED: 'recipe_photo_failed',
 } as const;
 
 export type ErrorCode = (typeof ErrorCodes)[keyof typeof ErrorCodes];
