@@ -36,7 +36,7 @@ export async function normalizeDishKey(mealName: string): Promise<DishKey> {
   return { hash, objectName, key: `${RECIPE_PHOTO_PREFIX}/${objectName}` };
 }
 
-export const DISH_TRANSLATE_MODEL = '@cf/meta/llama-3.2-1b-instruct';
+export const DISH_TRANSLATE_MODEL = '@cf/meta/llama-3.1-8b-instruct-fast';
 
 const NON_ASCII = /[^\x00-\x7F]/;
 
@@ -86,7 +86,7 @@ export async function translateDishForImagePrompt(
     });
     return extractLlmText(result) || null;
   } catch (error) {
-    console.error('dish translation for image prompt failed', error);
+    console.warn('recipe photo dish translation failed', error);
     return null;
   }
 }

@@ -67,7 +67,7 @@ function setup(vars: Partial<Env> = {}) {
     R2: r2,
     AI: {
       run: async (m: string, input: { prompt: string }) => {
-        if (m === '@cf/meta/llama-3.2-1b-instruct') {
+        if (m === '@cf/meta/llama-3.1-8b-instruct-fast') {
           ai.llmCalls += 1;
           ai.llmInputs.push(input);
           if (ai.llmFail) throw new Error('llm boom');
