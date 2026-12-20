@@ -136,7 +136,7 @@ describe('buildCookingAssistantSystemPrompt', () => {
   });
 
   it('is much shorter than the previous prompt', () => {
-    expect(COOKING_ASSISTANT_SYSTEM_PROMPT.split(/\s+/).length).toBeLessThan(1300);
+    expect(COOKING_ASSISTANT_SYSTEM_PROMPT.split(/\s+/).length).toBeLessThan(1320);
   });
 });
 

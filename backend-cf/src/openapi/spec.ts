@@ -26,6 +26,21 @@ const okSchema = {
   },
 };
 
+const nutritionPerServingSchema = {
+  type: 'object',
+  description: 'ESTIMATED nutrition for ONE serving. Not medical or dietary advice.',
+  required: ['kcal', 'protein_g', 'carbs_g', 'fat_g'],
+  properties: {
+    kcal: { type: 'number', minimum: 0, maximum: 3000 },
+    protein_g: { type: 'number', minimum: 0, maximum: 300 },
+    carbs_g: { type: 'number', minimum: 0, maximum: 500 },
+    fat_g: { type: 'number', minimum: 0, maximum: 300 },
+    fiber_g: { type: 'number', minimum: 0, maximum: 100 },
+    sugar_g: { type: 'number', minimum: 0, maximum: 300 },
+    sodium_mg: { type: 'number', minimum: 0, maximum: 10000 },
+  },
+};
+
 function jsonBody(schemaName: string) {
   return {
     required: true,
@@ -131,6 +146,52 @@ export function buildOpenApiDocument() {
           },
         },
       },
+      '/api/recipe': {
+        post: {
+          operationId: 'createRecipe',
+          description:
+            'Create a recipe. Optional servings (1-100) and nutrition (user-entered PER-SERVING figures, stored with source "user"). Response data is the recipe DTO incl. servings (stored value, else legacy "Serves N." line, else null) and nutrition (estimate or null).',
+          requestBody: jsonBody('RecipeWriteBody'),
+          responses: {
+            '201': { description: 'Created recipe DTO', content: { 'application/json': { schema: okSchema } } },
+            '400': { description: 'Validation (e.g. nutrition out of range)', content: { 'application/json': { schema: errorSchema } } },
+          },
+        },
+      },
+      '/api/recipe/{id}': {
+        put: {
+          operationId: 'updateRecipe',
+          description:
+            'Partial update. servings / nutrition may be set, or null to clear. Changing the ingredient amounts or servings WITHOUT sending nutrition clears the stored estimate (nutrition becomes null) so stale numbers are never shown.',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          requestBody: jsonBody('RecipeWriteBody'),
+          responses: {
+            '200': { description: 'Updated recipe DTO', content: { 'application/json': { schema: okSchema } } },
+            '400': { description: 'Validation', content: { 'application/json': { schema: errorSchema } } },
+            '404': { description: 'Not found', content: { 'application/json': { schema: errorSchema } } },
+          },
+        },
+      },
+      '/api/recipe/{id}/nutrition': {
+        post: {
+          operationId: 'estimateRecipeNutrition',
+          description:
+            'PRO ONLY. Estimate / refresh the per-serving nutrition of a saved recipe with the model and store it (source "llm"). Optional body { servings }. Does NOT consume the AI message quota; rate limited to 30 per hour per user. Response data is the full recipe DTO. Errors: 403 pro_required (free tier: show an upgrade prompt), 403 signup_required (guest), 400 validation_error, 404 not_found, 429 rate_limited (Retry-After), 502 nutrition_estimate_failed.',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          requestBody: {
+            required: false,
+            content: { 'application/json': { schema: { $ref: '#/components/schemas/EstimateNutritionBody' } } },
+          },
+          responses: {
+            '200': { description: 'Recipe DTO with nutrition', content: { 'application/json': { schema: okSchema } } },
+            '400': { description: 'validation_error', content: { 'application/json': { schema: errorSchema } } },
+            '403': { description: 'pro_required or signup_required', content: { 'application/json': { schema: errorSchema } } },
+            '404': { description: 'not_found', content: { 'application/json': { schema: errorSchema } } },
+            '429': { description: 'rate_limited', content: { 'application/json': { schema: errorSchema } } },
+            '502': { description: 'nutrition_estimate_failed', content: { 'application/json': { schema: errorSchema } } },
+          },
+        },
+      },
       '/api/shopping-list': {
         get: {
           operationId: 'listShoppingList',
@@ -206,6 +267,33 @@ export function buildOpenApiDocument() {
         UpdateUserBody: zodToOpenApiSchema(updateUserBodySchema),
         ChatResumeBody: zodToOpenApiSchema(chatResumeBodySchema),
         ShoppingWriteBody: zodToOpenApiSchema(shoppingWriteBodySchema),
+        NutritionPerServing: nutritionPerServingSchema,
+        RecipeNutrition: {
+          allOf: [
+            { $ref: '#/components/schemas/NutritionPerServing' },
+            {
+              type: 'object',
+              required: ['source', 'updated_at'],
+              properties: {
+                source: { type: 'string', enum: ['llm', 'user'] },
+                updated_at: { type: 'integer', nullable: true, description: 'Unix seconds' },
+              },
+            },
+          ],
+        },
+        RecipeWriteBody: {
+          type: 'object',
+          description: 'Recipe create/update body (only the nutrition-related fields are listed here).',
+          properties: {
+            meal_name: { type: 'string' },
+            servings: { type: 'integer', minimum: 1, maximum: 100, nullable: true },
+            nutrition: { allOf: [{ $ref: '#/components/schemas/NutritionPerServing' }], nullable: true },
+          },
+        },
+        EstimateNutritionBody: {
+          type: 'object',
+          properties: { servings: { type: 'integer', minimum: 1, maximum: 100 } },
+        },
       },
     },
   };

@@ -15,6 +15,9 @@ export const AUTH_LIMITS = {
   resetConfirmIp: 20,
 } as const;
 
+/** Manual nutrition estimate/refresh (Pro): generic fixed-window counter, per user. */
+export const NUTRITION_LIMITS_PER_USER = { perWindow: 30, windowSeconds: 60 * 60 } as const;
+
 export class AuthRateLimitError extends Error {
   retryAfterSeconds: number;
 
